@@ -138,12 +138,17 @@ if (WIVRN_BUILD_SERVER)
 			utils/gpu_timestamp_pool.cpp
 		)
 	if(WIN32)
+		enable_language(RC)
+		set(icon_dir "${CMAKE_CURRENT_SOURCE_DIR}/../images")
+		target_include_directories(wivrn-server PRIVATE "$<$<COMPILE_LANGUAGE:RC>:${icon_dir}>")
+		set_source_files_properties(win32/server.rc PROPERTIES OBJECT_DEPENDS "${icon_dir}/wivrn.ico")
 		find_path(AMF_INCLUDE_DIR AMF/core/Factory.h REQUIRED)
 		target_include_directories(wivrn-server SYSTEM PRIVATE ${AMF_INCLUDE_DIR})
 		target_sources(wivrn-server PRIVATE encoder/video_encoder_amf.cpp)
 		target_link_libraries(wivrn-server PRIVATE dxgi d3d11)
 		# Windows replacements for fork(), glib, avahi, logind, uinput and pipewire
 		target_sources(wivrn-server PRIVATE
+			win32/server.rc
 			win32/main_win32.cpp
 			win32/platform_win32.cpp
 			driver/wivrn_uinput_win32.cpp

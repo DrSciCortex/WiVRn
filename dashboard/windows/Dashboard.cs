@@ -39,6 +39,7 @@ internal sealed class Dashboard : Form
     Dashboard()
     {
         Text = "WiVRn Server";
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = SystemFonts.MessageBoxFont;
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(510, 300);
