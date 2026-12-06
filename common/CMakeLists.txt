@@ -30,7 +30,6 @@ add_library(wivrn-common STATIC EXCLUDE_FROM_ALL
 
 if (WIVRN_BUILD_DASHBOARD OR WIVRN_BUILD_SERVER)
     add_library(wivrn-common-server STATIC EXCLUDE_FROM_ALL
-        application.cpp
         utils/flatpak.cpp
         utils/ini.cpp
         utils/steam_info.cpp
@@ -38,12 +37,12 @@ if (WIVRN_BUILD_DASHBOARD OR WIVRN_BUILD_SERVER)
         utils/xdg_icon_lookup.cpp
     )
     if (WIN32)
-        target_sources(wivrn-common-server PRIVATE utils/load_icon_stub.cpp)
+        target_sources(wivrn-common-server PRIVATE application_win32.cpp utils/load_icon_stub.cpp)
         target_link_libraries(wivrn-common-server
-            PRIVATE nlohmann_json::nlohmann_json Boost::iostreams
+            PRIVATE nlohmann_json::nlohmann_json Boost::iostreams advapi32
             PUBLIC wivrn-common-base)
     else()
-        target_sources(wivrn-common-server PRIVATE utils/load_icon.cpp)
+        target_sources(wivrn-common-server PRIVATE application.cpp utils/load_icon.cpp)
         target_link_libraries(wivrn-common-server
             PRIVATE nlohmann_json::nlohmann_json PNG::PNG PkgConfig::librsvg-2.0 LibArchive::LibArchive Boost::iostreams
             PUBLIC wivrn-common-base)

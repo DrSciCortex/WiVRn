@@ -17,6 +17,11 @@ internal sealed class Dashboard : Form
     readonly Label pin = new Label { AutoSize = true };
     readonly ComboBox encoders = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
     readonly List<string> encoderKeys = new List<string>();
+    readonly ComboBox apps = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+    readonly List<string> appKeys = new List<string>();
+    readonly Button browse = new Button { Text = "Browse…", AutoSize = true };
+    readonly string appPreference = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WiVRn", "dashboard-app.txt");
+    string customExe = "", customArgs = "";
     readonly string preference = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WiVRn", "dashboard-encoder.txt");
     bool ready, restart, resumePairing;
     readonly Button run = new Button { AutoSize = true, Text = "Start server" };
@@ -36,8 +41,8 @@ internal sealed class Dashboard : Form
         Text = "WiVRn Server";
         Font = SystemFonts.MessageBoxFont;
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(510, 260);
-        Size = new Size(650, 260);
+        MinimumSize = new Size(510, 300);
+        Size = new Size(650, 300);
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 6 };
         for (int i = 0; i < 5; i++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -50,11 +55,19 @@ internal sealed class Dashboard : Form
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Padding = new Padding(0, 5, 0, 3) };
         buttons.Controls.AddRange(new Control[] { run, pair, logs });
         layout.Controls.Add(buttons, 0, 3);
-        var options = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 };
+        var options = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3 };
         options.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        options.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         options.Controls.Add(new Label { Text = "Video encoder", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
         options.Controls.Add(encoders, 1, 0);
+        options.SetColumnSpan(encoders, 2);
+        options.Controls.Add(new Label { Text = "App on connect", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
+        options.Controls.Add(apps, 1, 1);
+        options.Controls.Add(browse, 2, 1);
+        browse.Click += delegate { ChooseExecutable(); };
+        apps.SelectionChangeCommitted += delegate { SaveApp(); };
+        apps.Enabled = browse.Enabled = false;
         layout.Controls.Add(options, 0, 4);
         layout.Controls.Add(console, 0, 5);
         Controls.Add(layout);
@@ -73,16 +86,12 @@ internal sealed class Dashboard : Form
                 Directory.CreateDirectory(Path.GetDirectoryName(preference));
                 File.WriteAllText(preference, encoderKeys[encoders.SelectedIndex]);
             } catch (Exception ex) { Append(ex.Message); }
-            if (server != null && listening) {
-                restart = true;
-                resumePairing = pairing;
-                StopServer();
-            }
+            RestartListener();
         };
         Shown += async delegate {
             status.Text = "Detecting hardware encoders…";
             string[] lines = new string[0];
-            try { lines = await Task.Run((Func<string[]>)ProbeEncoders); }
+            try { lines = await Task.Run(() => ReadServerList("--list-amf-encoders")); }
             catch (Exception ex) { if (!IsDisposed) Append("Encoder detection: " + ex.Message); }
             if (IsDisposed || closing) return;
             string lastAdapter = null;
@@ -102,6 +111,12 @@ internal sealed class Dashboard : Form
             try { if (File.Exists(preference)) selected = Math.Max(0, encoderKeys.IndexOf(File.ReadAllText(preference).Trim())); }
             catch (IOException ex) { Append(ex.Message); }
             encoders.SelectedIndex = selected;
+            string[] installed = new string[0];
+            try { installed = await Task.Run(() => ReadServerList("--list-applications")); }
+            catch (Exception ex) { if (!IsDisposed) Append("Application discovery: " + ex.Message); }
+            if (IsDisposed || closing) return;
+            LoadApps(installed);
+            apps.Enabled = browse.Enabled = true;
             ready = run.Enabled = true;
             StartServer();
         };
@@ -128,9 +143,86 @@ internal sealed class Dashboard : Form
         encoders.Items.Add(label);
     }
 
-    string[] ProbeEncoders()
+    void RestartListener()
     {
-        var info = new ProcessStartInfo(Path.Combine(folder, "wivrn-server.exe"), "--list-amf-encoders") {
+        if (server == null || !listening || stopping) return;
+        restart = true;
+        resumePairing = pairing;
+        StopServer();
+    }
+
+    void AddApp(string key, string label)
+    {
+        appKeys.Add(key);
+        apps.Items.Add(label);
+    }
+
+    void LoadApps(string[] installed)
+    {
+        AddApp("none", "Choose in headset");
+        var titles = new List<KeyValuePair<string, string>>();
+        foreach (string line in installed) {
+            var fields = line.TrimEnd('\r').Split('\t');
+            ulong id;
+            if (fields.Length == 2 && UInt64.TryParse(fields[0], out id))
+                titles.Add(new KeyValuePair<string, string>(fields[0], fields[1]));
+        }
+        titles.Sort((left, right) => StringComparer.CurrentCultureIgnoreCase.Compare(left.Value, right.Value));
+        foreach (var app in titles) AddApp(app.Key, app.Value);
+        if (File.Exists(Path.Combine(folder, "hello_xr.exe"))) AddApp("hello", "HelloXR (test)");
+        AddApp("config", "Server configuration");
+        string key = File.Exists(Path.Combine(folder, "quest-lan.json")) ? "none" : "config";
+        try {
+            if (File.Exists(appPreference)) {
+                var saved = File.ReadAllLines(appPreference);
+                if (saved.Length > 0) key = saved[0];
+                if (saved.Length >= 3 && File.Exists(saved[1])) {
+                    customExe = saved[1];
+                    customArgs = saved[2];
+                    AddApp("custom", Path.GetFileName(customExe));
+                }
+            }
+        } catch (IOException ex) { Append(ex.Message); }
+        apps.SelectedIndex = Math.Max(0, appKeys.IndexOf(key));
+    }
+
+    void SaveApp()
+    {
+        try {
+            Directory.CreateDirectory(Path.GetDirectoryName(appPreference));
+            File.WriteAllLines(appPreference, new[] { appKeys[apps.SelectedIndex], customExe, customArgs });
+        } catch (Exception ex) { Append(ex.Message); }
+        Append("App on next connection: " + apps.Text);
+        RestartListener();
+    }
+
+    void ChooseExecutable()
+    {
+        using (var picker = new OpenFileDialog { Filter = "Windows applications (*.exe)|*.exe", Title = "Select an OpenXR application" }) {
+            if (picker.ShowDialog(this) != DialogResult.OK) return;
+            using (var dialog = new Form { Text = Path.GetFileName(picker.FileName), ClientSize = new Size(430, 104),
+                    StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false }) {
+                var args = new TextBox { Left = 12, Top = 30, Width = 406, Text = customExe == picker.FileName ? customArgs : "" };
+                var ok = new Button { Text = "Select", Left = 258, Top = 66, DialogResult = DialogResult.OK };
+                var cancel = new Button { Text = "Cancel", Left = 342, Top = 66, DialogResult = DialogResult.Cancel };
+                dialog.Controls.AddRange(new Control[] { new Label { Text = "Launch arguments (optional)", AutoSize = true, Left = 12, Top = 8 }, args, ok, cancel });
+                dialog.AcceptButton = ok;
+                dialog.CancelButton = cancel;
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                customExe = picker.FileName;
+                customArgs = args.Text;
+            }
+        }
+        int index = appKeys.IndexOf("custom");
+        if (index < 0) { index = appKeys.Count; AddApp("custom", Path.GetFileName(customExe)); }
+        else apps.Items[index] = Path.GetFileName(customExe);
+        apps.SelectedIndex = index;
+        SaveApp();
+    }
+
+    string[] ReadServerList(string option)
+    {
+        var info = new ProcessStartInfo(Path.Combine(folder, "wivrn-server.exe"), option) {
             WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8
         };
@@ -138,9 +230,9 @@ internal sealed class Dashboard : Form
             var output = probe.StandardOutput.ReadToEndAsync();
             if (!probe.WaitForExit(20000)) {
                 probe.Kill();
-                throw new TimeoutException("The hardware probe timed out.");
+                throw new TimeoutException(option + " timed out.");
             }
-            if (probe.ExitCode != 0) throw new IOException("The hardware probe exited with code " + probe.ExitCode);
+            if (probe.ExitCode != 0) throw new IOException(option + " exited with code " + probe.ExitCode);
             return output.GetAwaiter().GetResult().Split('\n');
         }
     }
@@ -211,11 +303,13 @@ internal sealed class Dashboard : Form
         SetPairing(false);
         error = null;
         string args = "--single-session --dashboard-control";
-        if (File.Exists(Path.Combine(folder, "quest-lan.json"))) {
+        if (File.Exists(Path.Combine(folder, "quest-lan.json")))
             args += " -f \"quest-lan.json\"";
-            if (File.Exists(Path.Combine(folder, "hello_xr.exe")))
-                args += " -- \"" + Path.Combine(folder, "hello_xr.exe") + "\" -g D3D11";
-        }
+        string app = appKeys[apps.SelectedIndex];
+        if (app == "hello") args += " -- \"" + Path.Combine(folder, "hello_xr.exe") + "\" -g D3D11";
+        else if (app == "custom") args += " -- \"" + customExe + "\" " + customArgs;
+        else if (app != "config") args += " --startup-app " + app;
+        Append("App on connect: " + apps.Text);
         var child = new Process { StartInfo = new ProcessStartInfo(Path.Combine(folder, "wivrn-server.exe"), args) {
             WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,

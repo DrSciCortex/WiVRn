@@ -53,7 +53,14 @@ Start `build-win/server/wivrn-dashboard.exe` to launch the server. **Enable pair
 displays a PIN for a new headset. **Show console** displays the server log and retains
 errors after the session exits. Closing the dashboard stops the server it launched.
 For a portable Quest test bundle, place `quest-lan.json` beside the dashboard.
-If `hello_xr.exe` is also present, the dashboard launches it with D3D11 on connection.
+Use **App on connect** to choose an installed game, or **Choose in headset** to
+pick from the Applications menu after connecting. WiVRn discovers Unity and
+Unreal games with recognizable OpenXR installations in the local Steam libraries.
+**Browse…** accepts another native OpenXR executable and optional launch arguments.
+Games launch with this server's OpenXR runtime and their own working directory.
+The dashboard remembers the selection. A change during a session applies on
+the next connection. **Server configuration** uses the configured application,
+and **HelloXR (test)** is available if the sample is installed beside the dashboard.
 
 The **Video encoder** list shows the H.264, HEVC and AV1 encoders that produce a
 test frame on each AMD GPU. **Automatic** follows the connected headset's codec
