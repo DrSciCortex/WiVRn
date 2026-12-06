@@ -78,8 +78,8 @@ public:
 	std::array<to_headset::foveation_parameter, 2> foveate(
 	        vk::raii::Device &,
 	        vk::raii::CommandBuffer & cmd,
-	        vk::ImageView y,
-	        vk::ImageView cbcr,
+	        std::array<vk::ImageView, 3> y,
+	        std::array<vk::ImageView, 3> cbcr,
 	        bool flip_y,
 	        std::array<vk::ImageView, 2> src,
 	        std::array<xrt_rect, 2> src_rect,

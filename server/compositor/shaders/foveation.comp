@@ -37,8 +37,8 @@ layout(set = 0, binding = 1, std430) buffer restrict Config
 	uint y[2*MAX_DIM];
 } ubo;
 
-layout(set = 0, binding = 2) uniform writeonly restrict image2DArray luma;
-layout(set = 0, binding = 3) uniform writeonly restrict image2DArray chroma;
+layout(set = 0, binding = 2) uniform writeonly restrict image2D luma[3];
+layout(set = 0, binding = 3) uniform writeonly restrict image2D chroma[3];
 
 layout(constant_id = 0) const int alpha_width = 0;
 
@@ -129,21 +129,28 @@ void main()
 	colour /= max(count, 1);
 	colour.xyz = rgb_to_ycbcr(from_linear_to_srgb(colour.rgb));
 
-	imageStore(luma, ivec3(ix, iy, iz), vec4(colour.x));
+	if (iz == 0)
+		imageStore(luma[0], ivec2(ix, iy), vec4(colour.x));
+	else
+		imageStore(luma[1], ivec2(ix, iy), vec4(colour.x));
 
 	vec4 sum = colour + subgroupShuffleDown(colour, 1) + subgroupShuffleDown(colour, 2) + subgroupShuffleDown(colour, 3);
 
 	if ((id % 4)== 0)
 	{
 		// actual chroma
-		imageStore(chroma, ivec3(ix/2, iy/2, iz), vec4(sum.y, sum.z, 0, 0) / 4);
+		if (iz == 0)
+			imageStore(chroma[0], ivec2(ix/2, iy/2), vec4(sum.y, sum.z, 0, 0) / 4);
+		else
+			imageStore(chroma[1], ivec2(ix/2, iy/2), vec4(sum.y, sum.z, 0, 0) / 4);
 
 		if (alpha_width > 0)
 		{
 			// alpha in luma
 			int offset = alpha_width * int(iz);
-			imageStore(luma, ivec3(offset + ix/2, iy/2, 2), vec4(sum.w, 0, 0, 0) / 4);
-			imageStore(chroma, ivec3(offset + ix/2, iy/2, 2), vec4(0.5, 0.5, 0, 0));
+			imageStore(luma[2], ivec2(offset + ix/2, iy/2), vec4(sum.w, 0, 0, 0) / 4);
+			if (ix % 4 == 0 && iy % 4 == 0)
+				imageStore(chroma[2], ivec2(offset/2 + ix/4, iy/4), vec4(0.5, 0.5, 0, 0));
 		}
 	}
 }

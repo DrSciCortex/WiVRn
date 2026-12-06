@@ -122,7 +122,7 @@ std::array<wivrn::compositor::image, 2> make_images(wivrn::vk_bundle & vk, vk::C
 	                        .depth = 1,
 	                },
 	                .mipLevels = 1,
-	                .arrayLayers = 3, // left, right then alpha
+	                .arrayLayers = 1,
 	                .samples = vk::SampleCountFlagBits::e1,
 	                .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferSrc,
 	        },
@@ -144,7 +144,8 @@ std::array<wivrn::compositor::image, 2> make_images(wivrn::vk_bundle & vk, vk::C
 	}
 #endif
 
-	auto make_image = [&](int i) {
+	auto make_stream = [&](int slot, int stream) {
+		image_info.get().extent.height = encoders[stream].height;
 		vk::ImageViewUsageCreateInfo usage{
 		        .usage = vk::ImageUsageFlagBits::eStorage,
 		};
@@ -152,17 +153,17 @@ std::array<wivrn::compositor::image, 2> make_images(wivrn::vk_bundle & vk, vk::C
 		        vk.device,
 		        image_info.get(),
 		        VmaAllocationCreateInfo{.usage = VMA_MEMORY_USAGE_AUTO},
-		        std::format("compositor YCbCr image {}", i),
+		        std::format("compositor YCbCr image {} stream {}", slot, stream),
 		};
 		vk::Image vk_image = image; // copy-init: unambiguous with MSVC
-		return wivrn::compositor::image{
+		return wivrn::compositor::stream_image{
 		        .image{std::move(image)},
 		        .view_y{
 		                vk.device,
 		                {
 		                        .pNext = &usage,
 		                        .image = vk_image,
-		                        .viewType = vk::ImageViewType::e2DArray,
+		                        .viewType = vk::ImageViewType::e2D,
 		                        .format = formats[0],
 		                        .subresourceRange = {
 		                                .aspectMask = vk::ImageAspectFlagBits::ePlane0,
@@ -176,7 +177,7 @@ std::array<wivrn::compositor::image, 2> make_images(wivrn::vk_bundle & vk, vk::C
 		                {
 		                        .pNext = &usage,
 		                        .image = vk_image,
-		                        .viewType = vk::ImageViewType::e2DArray,
+		                        .viewType = vk::ImageViewType::e2D,
 		                        .format = formats[1],
 		                        .subresourceRange = {
 		                                .aspectMask = vk::ImageAspectFlagBits::ePlane1,
@@ -187,6 +188,9 @@ std::array<wivrn::compositor::image, 2> make_images(wivrn::vk_bundle & vk, vk::C
 		        }};
 	};
 
+	auto make_image = [&](int slot) {
+		return wivrn::compositor::image{.streams = {make_stream(slot, 0), make_stream(slot, 1), make_stream(slot, 2)}};
+	};
 	return {make_image(0), make_image(1)};
 }
 
@@ -321,7 +325,7 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 	std::array<xrt_rect, 2> src_rect;
 	std::array<xrt_fov, 2> src_fov;
 
-	beman::inplace_vector::inplace_vector<vk::ImageMemoryBarrier2, 3> image_barriers;
+	beman::inplace_vector::inplace_vector<vk::ImageMemoryBarrier2, 4> image_barriers;
 
 	// Check if we can pass a layer directly to foveation
 	if (layer_accum.layer_count == 1 and
@@ -347,7 +351,7 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 	{
 		// no fast-path, squash layers
 		std::array<xrt_pose, 2> poses;
-		const auto extent = images[0].image.info().extent;
+		const auto extent = images[0].streams[0].image.info().extent;
 		std::tie(poses, src_fov, src_rect) = squasher.do_layers(
 		        vk.device,
 		        cmd,
@@ -382,19 +386,22 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 		        });
 	}
 
-	image_barriers.push_back(
-	        vk::ImageMemoryBarrier2{
-	                .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
-	                .dstAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
-	                .oldLayout = vk::ImageLayout::eUndefined,
-	                .newLayout = vk::ImageLayout::eGeneral,
-	                .image = images[i].image,
-	                .subresourceRange = {
-	                        .aspectMask = vk::ImageAspectFlagBits::eColor,
-	                        .levelCount = 1,
-	                        .layerCount = images[i].image.info().arrayLayers,
-	                },
-	        });
+	for (auto & stream: images[i].streams)
+	{
+		image_barriers.push_back(
+		        vk::ImageMemoryBarrier2{
+		                .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+		                .dstAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+		                .oldLayout = vk::ImageLayout::eUndefined,
+		                .newLayout = vk::ImageLayout::eGeneral,
+		                .image = stream.image,
+		                .subresourceRange = {
+		                        .aspectMask = vk::ImageAspectFlagBits::eColor,
+		                        .levelCount = 1,
+		                        .layerCount = stream.image.info().arrayLayers,
+		                },
+		        });
+	}
 
 	cmd.pipelineBarrier2({
 	        .imageMemoryBarrierCount = uint32_t(image_barriers.size()),
@@ -407,8 +414,8 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 	view_info.foveation = foveation.foveate(
 	        vk.device,
 	        cmd,
-	        images[i].view_y,
-	        images[i].view_cbcr,
+	        {*images[i].streams[0].view_y, *images[i].streams[1].view_y, *images[i].streams[2].view_y},
+	        {*images[i].streams[0].view_cbcr, *images[i].streams[1].view_cbcr, *images[i].streams[2].view_cbcr},
 	        flip_y,
 	        src,
 	        src_rect,
@@ -439,11 +446,11 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 			                .newLayout = encoder->target_layout,
 			                .srcQueueFamilyIndex = vk.queue.family_index,
 			                .dstQueueFamilyIndex = encoder->target_queue,
-			                .image = images[i].image,
+			                .image = images[i].streams[encoder->stream_idx].image,
 			                .subresourceRange = {.aspectMask = vk::ImageAspectFlagBits::eColor,
 			                                     .baseMipLevel = 0,
 			                                     .levelCount = 1,
-			                                     .baseArrayLayer = encoder->stream_idx,
+			                                     .baseArrayLayer = 0,
 			                                     .layerCount = 1},
 			        });
 		}
@@ -484,7 +491,7 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 		if (encoder->stream_idx == 2 and not view_info.alpha)
 			continue;
 		encoder->present_image(
-		        images[i].image,
+		        images[i].streams[encoder->stream_idx].image,
 		        sem_info,
 		        info.frame_id);
 	}
@@ -646,8 +653,8 @@ void compositor::send_video_stream_description()
 
 {
 	to_headset::video_stream_description desc{
-	        .width = uint16_t(images[0].image.info().extent.width),
-	        .height = uint16_t(images[0].image.info().extent.height),
+	        .width = uint16_t(images[0].streams[0].image.info().extent.width),
+	        .height = uint16_t(images[0].streams[0].image.info().extent.height),
 	        .frame_rate = settings[0].fps,
 	};
 	get_display_refresh_rate(&desc.refresh_rate);
@@ -691,7 +698,7 @@ compositor::compositor(wivrn_session & session) :
         frame_rate(settings[0].fps),
         pacer(U_TIME_1S_IN_NS / frame_rate),
         squasher(vk, render_extent(session.get_info())),
-        foveation(vk, images[0].image.info().extent)
+        foveation(vk, images[0].streams[0].image.info().extent)
 {
 	struct comp_base * c_base = static_cast<struct comp_base *>(this); // Monado also has a comp_base() function that hides the class name for MSVC
 	// Ensure we can safely cast pointers

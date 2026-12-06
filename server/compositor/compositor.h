@@ -46,12 +46,16 @@ class video_encoder;
 class compositor : public comp_base
 {
 public:
-	struct image
+	struct stream_image
 	{
-		std::atomic<bool> busy = false;
 		image_allocation image;
 		vk::raii::ImageView view_y;
 		vk::raii::ImageView view_cbcr;
+	};
+	struct image
+	{
+		std::atomic<bool> busy = false;
+		std::array<stream_image, 3> streams;
 		to_headset::video_stream_data_shard::view_info_t view_info{};
 		uint64_t frame_index;
 	};

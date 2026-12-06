@@ -78,13 +78,13 @@ vk::raii::DescriptorSetLayout make_ds_layout(wivrn::vk_bundle & vk)
 	        vk::DescriptorSetLayoutBinding{
 	                .binding = 2,
 	                .descriptorType = vk::DescriptorType::eStorageImage,
-	                .descriptorCount = 1,
+	                .descriptorCount = 3,
 	                .stageFlags = vk::ShaderStageFlagBits::eCompute,
 	        },
 	        vk::DescriptorSetLayoutBinding{
 	                .binding = 3,
 	                .descriptorType = vk::DescriptorType::eStorageImage,
-	                .descriptorCount = 1,
+	                .descriptorCount = 3,
 	                .stageFlags = vk::ShaderStageFlagBits::eCompute,
 	        },
 	};
@@ -155,7 +155,7 @@ vk::raii::DescriptorPool make_ds_pool(wivrn::vk_bundle & vk)
 	        },
 	        vk::DescriptorPoolSize{
 	                .type = vk::DescriptorType::eStorageImage,
-	                .descriptorCount = 2,
+	                .descriptorCount = 6,
 	        },
 	        vk::DescriptorPoolSize{
 	                .type = vk::DescriptorType::eStorageBuffer,
@@ -496,8 +496,8 @@ void foveation::update_ubo(
 std::array<to_headset::foveation_parameter, 2> foveation::foveate(
         vk::raii::Device & device,
         vk::raii::CommandBuffer & cmd,
-        vk::ImageView y,
-        vk::ImageView cbcr,
+        std::array<vk::ImageView, 3> y,
+        std::array<vk::ImageView, 3> cbcr,
         bool flip_y,
         std::array<vk::ImageView, 2> src,
         std::array<xrt_rect, 2> src_rect,
@@ -524,14 +524,12 @@ std::array<to_headset::foveation_parameter, 2> foveation::foveate(
 	        .range = vk::WholeSize,
 	};
 
-	vk::DescriptorImageInfo y_info{
-	        .imageView = y,
-	        .imageLayout = vk::ImageLayout::eGeneral,
-	};
-	vk::DescriptorImageInfo cbcr_info{
-	        .imageView = cbcr,
-	        .imageLayout = vk::ImageLayout::eGeneral,
-	};
+	std::array<vk::DescriptorImageInfo, 3> y_info{}, cbcr_info{};
+	for (size_t i = 0; i < y.size(); ++i)
+	{
+		y_info[i] = vk::DescriptorImageInfo{.imageView = y[i], .imageLayout = vk::ImageLayout::eGeneral};
+		cbcr_info[i] = vk::DescriptorImageInfo{.imageView = cbcr[i], .imageLayout = vk::ImageLayout::eGeneral};
+	}
 
 	std::array writes = {
 	        vk::WriteDescriptorSet{
@@ -551,16 +549,16 @@ std::array<to_headset::foveation_parameter, 2> foveation::foveate(
 	        vk::WriteDescriptorSet{
 	                .dstSet = descriptor_set,
 	                .dstBinding = 2,
-	                .descriptorCount = 1,
+	                .descriptorCount = y_info.size(),
 	                .descriptorType = vk::DescriptorType::eStorageImage,
-	                .pImageInfo = &y_info,
+	                .pImageInfo = y_info.data(),
 	        },
 	        vk::WriteDescriptorSet{
 	                .dstSet = descriptor_set,
 	                .dstBinding = 3,
-	                .descriptorCount = 1,
+	                .descriptorCount = cbcr_info.size(),
 	                .descriptorType = vk::DescriptorType::eStorageImage,
-	                .pImageInfo = &cbcr_info,
+	                .pImageInfo = cbcr_info.data(),
 	        },
 	};
 
