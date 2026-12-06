@@ -71,6 +71,8 @@ option(WIVRN_USE_NVENC "Enable nvenc (Nvidia) hardware encoder" ${_WIVRN_LINUX_O
 option(WIVRN_USE_VAAPI "Enable vaapi (AMD/Intel) hardware encoder" ${_WIVRN_LINUX_ONLY_DEFAULT})
 option(WIVRN_USE_VULKAN_ENCODE "Enable vulkan video encoder" ON)
 option(WIVRN_USE_X264 "Enable x264 software encoder" ON)
+option(WIVRN_BUILD_AGENT "Build wivrn-agent, the headless virtual headset for AI agents" OFF)
+option(WIVRN_BUILD_AGENT_PYTHON "Build the Python module for wivrn-agent" OFF)
 
 if(WIN32 AND (WIVRN_USE_VAAPI OR WIVRN_BUILD_DASHBOARD OR WIVRN_BUILD_WIVRNCTL))
     message(FATAL_ERROR "WIVRN_USE_VAAPI, WIVRN_BUILD_DASHBOARD and WIVRN_BUILD_WIVRNCTL are not available on Windows")
@@ -108,7 +110,7 @@ option(ENABLE_COLOURED_OUTPUT "Always produce ANSI-coloured output (GNU/Clang on
 
 set(WIVRN_ENVIRONMENTS_URL "https://github.com/WiVRn/WiVRn-environments/releases/latest/download/index.json" CACHE STRING "URL hosting the custom environments json file")
 
-if (WIVRN_BUILD_CLIENT OR WIVRN_BUILD_SERVER OR WIVRN_BUILD_DASHBOARD OR WIVRN_BUILD_DISSECTOR)
+if (WIVRN_BUILD_CLIENT OR WIVRN_BUILD_SERVER OR WIVRN_BUILD_DASHBOARD OR WIVRN_BUILD_DISSECTOR OR WIVRN_BUILD_AGENT)
     set(NEED_COMMON TRUE)
 else()
     set(NEED_COMMON FALSE)
@@ -349,6 +351,10 @@ if (WIVRN_BUILD_CLIENT)
     add_subdirectory(client)
 endif()
 
+if (WIVRN_BUILD_AGENT)
+    add_subdirectory(agent)
+endif()
+
 if (WIVRN_BUILD_SERVER OR WIVRN_BUILD_SERVER_LIBRARY)
     find_package(Python3 REQUIRED Interpreter)
     add_subdirectory(server)
@@ -372,7 +378,7 @@ endif()
 
 add_subdirectory(tools)
 
-foreach(TARGET_NAME wivrn wivrn-server wivrn-dashboard wivrn-common wivrn-common-base wivrn-common-server wivrn-dissector wivrnctl)
+foreach(TARGET_NAME wivrn wivrn-server wivrn-dashboard wivrn-common wivrn-common-base wivrn-common-server wivrn-dissector wivrnctl wivrn-agent wivrn_agent_py)
     if(TARGET ${TARGET_NAME} AND MSVC)
         target_compile_options(${TARGET_NAME} PRIVATE
             /W3 /Zc:preprocessor /fp:fast
