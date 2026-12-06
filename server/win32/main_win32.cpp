@@ -137,7 +137,10 @@ BOOL WINAPI console_ctrl_handler(DWORD type)
 			{
 				try
 				{
-					wivrn_ipc_socket_main_loop->send(to_monado::stop{});
+					// 0 bytes: the system's buffers were full and the datagram was dropped: one more try
+					if (wivrn_ipc_socket_main_loop->send(to_monado::stop{}) == 0 and
+					    wivrn_ipc_socket_main_loop->send(to_monado::stop{}) == 0)
+						std::cerr << "Failed to request session stop: the system's buffers are full" << std::endl;
 				}
 				catch (std::exception & e)
 				{

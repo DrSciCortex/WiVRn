@@ -406,6 +406,8 @@ struct virtual_headset::impl
 	bool present_sent = false;
 	std::map<device_id, input_state> inputs;
 	bool inputs_dirty = true;
+	XrTime inputs_sent_at = 0; // when the inputs last went; they go again once inputs_refresh has passed (send_tracking)
+	static constexpr XrDuration inputs_refresh = 100'000'000;
 
 	// --- server-driven settings ------------------------------------------------------------------------------
 	std::mutex control_mutex;
@@ -466,13 +468,13 @@ struct virtual_headset::impl
 		bytes_sent += control->send(std::forward<T>(packet));
 	}
 
+	// the bytes sent; 0 for a datagram the system dropped because its buffers were full (Windows)
 	template <typename T>
-	void send_stream(T && packet)
+	size_t send_stream(T && packet)
 	{
-		if (stream)
-			bytes_sent += stream->send(std::forward<T>(packet));
-		else
-			bytes_sent += control->send(std::forward<T>(packet));
+		size_t sent = stream ? stream->send(std::forward<T>(packet)) : control->send(std::forward<T>(packet));
+		bytes_sent += sent;
+		return sent;
 	}
 
 	// --- connection ---------------------------------------------------------------------------------------------
@@ -695,6 +697,10 @@ struct virtual_headset::impl
 		}
 		catch (wivrn::socket_shutdown &)
 		{
+#ifdef _WIN32
+			if (closing) // close() shut the control socket itself: not the server's doing
+				return;
+#endif
 			fail("the server closed the connection");
 		}
 		catch (std::exception & e)
@@ -1003,14 +1009,18 @@ struct virtual_headset::impl
 			}
 		}
 
-		// Inputs: rate-limited changes become effective here
-		if (flush_inputs(t0) or inputs_dirty)
+		// Inputs: rate-limited changes become effective here. The full state goes when it changes, and again at the
+		// next frame once inputs_refresh has passed since it last went, so that a datagram lost on the way (UDP may lose
+		// it) can't leave an input such as a trigger or a grip held for longer; the server applies each packet as the
+		// whole state, so a repeat changes nothing. One the system reports as dropped (0 bytes sent) goes again with the
+		// next frame
+		if (flush_inputs(t0) or inputs_dirty or t0 - inputs_sent_at >= inputs_refresh)
 		{
 			from_headset::inputs packet;
 			for (const auto & [id, state]: inputs)
 				packet.values.push_back({.id = id, .value = state.value, .last_change_time = state.last_change});
-			send_stream(std::move(packet));
-			inputs_dirty = false;
+			inputs_dirty = send_stream(std::move(packet)) == 0;
+			inputs_sent_at = t0;
 		}
 
 		if (not present_sent)
@@ -1165,6 +1175,11 @@ void virtual_headset::close()
 	}
 	p->closing = true;
 	p->running = false;
+#ifdef _WIN32
+	// A TCP send that finds the system's buffers full is tried again for up to 5 s: the control socket is
+	// shut first, so that a microphone send waiting that way fails at once and no join below waits for it
+	::shutdown(p->control->get_fd(), SHUT_RDWR);
+#endif
 	p->tracking_thread = {};
 	p->mic_thread = {};
 	p->net_thread = {};

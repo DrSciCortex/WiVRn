@@ -25,6 +25,8 @@
 
 #ifdef _WIN32
 
+#include <chrono>
+#include <cstdio>
 #include <mswsock.h>
 
 namespace
@@ -66,18 +68,50 @@ size_t total_size(const iovec * iov, size_t count)
 	return size;
 }
 
-// true if a receive would not block (data, or a closed/failed socket that recv will report)
-bool readable_now(int fd)
+// 1 if a receive would not block (data, or a closed/failed socket that recv will report), 0 if nothing is pending,
+// -1 if WSAPoll itself failed (its error is left set for the caller to report)
+int readable_now(int fd)
 {
 	WSAPOLLFD p{.fd = static_cast<SOCKET>(fd), .events = POLLRDNORM};
 	int r = WSAPoll(&p, 1, 0);
-	return r > 0;
+	return r > 0 ? 1 : (r == 0 ? 0 : -1);
 }
 } // namespace
 
 void wivrn::init_sockets()
 {
 	static winsock instance;
+}
+
+bool wivrn::buffers_full()
+{
+	return WSAGetLastError() == WSAENOBUFS;
+}
+
+bool wivrn::full_buffers::too_long()
+{
+	const int err = WSAGetLastError();
+	long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
+	                        std::chrono::steady_clock::now().time_since_epoch())
+	                        .count();
+	long long since = 0;
+	if (not since_ms.compare_exchange_strong(since, now))
+		now = std::max(now, since); // `since` now holds the start another call recorded
+	else
+		since = now;
+	long long last = last_line_ms.load();
+	if (now - last >= 1000 and last_line_ms.compare_exchange_strong(last, now))
+		std::fprintf(stderr, "%s: the system's buffers are full; failing that way for %lld ms\n", what, now - since);
+	const bool lasting = now - since >= 5000;
+	if (lasting)
+		since_ms.store(0); // a failure now; a later one starts its own count
+	WSASetLastError(err);  // the caller's throw names this error, not one the clock or the line left
+	return lasting;
+}
+
+void wivrn::full_buffers::cleared()
+{
+	since_ms.store(0);
 }
 
 std::system_error wivrn::socket_error(const char * what)
@@ -90,7 +124,10 @@ std::system_error wivrn::socket_error(const char * what)
 
 ssize_t wivrn::recv_nonblocking(int fd, void * buffer, size_t size)
 {
-	if (not readable_now(fd))
+	int ready = readable_now(fd);
+	if (ready < 0)
+		return -1; // WSAPoll's own error stays set: a real failure, never taken for "would block"
+	if (ready == 0)
 	{
 		WSASetLastError(WSAEWOULDBLOCK);
 		return -1;
@@ -147,11 +184,13 @@ int recvmmsg(int fd, mmsghdr * msgvec, unsigned int vlen, int flags, void * /*ti
 	while (i < vlen)
 	{
 		// The first message honours MSG_DONTWAIT, the following ones never block (MSG_WAITFORONE semantics)
-		if ((i > 0 or (flags & MSG_DONTWAIT)) and not readable_now(fd))
+		int ready = (i > 0 or (flags & MSG_DONTWAIT)) ? readable_now(fd) : 1;
+		if (ready <= 0)
 		{
 			if (i == 0)
 			{
-				WSASetLastError(WSAEWOULDBLOCK);
+				if (ready == 0) // nothing pending; a WSAPoll failure keeps its own error
+					WSASetLastError(WSAEWOULDBLOCK);
 				return -1;
 			}
 			break;
@@ -221,13 +260,48 @@ int poll(pollfd * fds, unsigned long nfds, int timeout)
 			entry.fd = INVALID_SOCKET;
 		else
 			any_valid = true;
+		// Winsock's POLLIN includes POLLRDBAND (urgent data), which a plain recv never consumes: once urgent data came,
+		// every poll would return at once while every receive said "would block". Linux's POLLIN leaves TCP urgent data
+		// out (it reports it as POLLPRI), so ask for normal data only; the callers' (revents & POLLIN) still matches
+		// POLLRDNORM
+		if (entry.events & POLLIN)
+			entry.events = static_cast<SHORT>((entry.events & ~POLLIN) | POLLRDNORM);
 		entry.revents = 0;
 	}
 
 	int r;
 	if (any_valid)
 	{
-		r = WSAPoll(entries.data(), nfds, timeout);
+		// The system's buffers full (seen on a PC short of memory) is neither an event nor yet a failure: WSAPoll is
+		// asked again after a millisecond or so (Sleep(1), up to the system's timer tick where it isn't raised), within
+		// the caller's timeout, until such failures in this thread have lasted 5 s; then it fails, as before
+		static thread_local wivrn::full_buffers poll_full{"poll"};
+		const auto start = std::chrono::steady_clock::now();
+		while (true)
+		{
+			int left = timeout;
+			if (timeout > 0)
+			{
+				auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+				left = static_cast<int>(std::max<long long>(0, timeout - spent));
+			}
+			r = WSAPoll(entries.data(), nfds, left);
+			if (r >= 0)
+			{
+				poll_full.cleared();
+				break;
+			}
+			if (not wivrn::buffers_full() or poll_full.too_long())
+				break;
+			for (auto & entry: entries)
+				entry.revents = 0;
+			if (timeout >= 0 and std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(timeout))
+			{
+				r = 0; // the caller's time is up, with nothing seen
+				break;
+			}
+			Sleep(1);
+		}
 	}
 	else
 	{

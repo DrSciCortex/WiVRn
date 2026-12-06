@@ -264,7 +264,14 @@ NB_MODULE(wivrn_agent, m)
 		                return nb::cast(owned_array(std::move(img.rgb), {size_t(img.height), size_t(img.width), 3})); },
 	                "What the VR view shows (HxWx3 RGB, both eyes side by side with the gaze rings), or None")
 	        .def("stats", [](virtual_headset & h) {
-		        auto s = h.stats();
+		        statistics s;
+		        {
+			        // the headset's video lock can be held through a TCP send that blocks while the server doesn't read
+			        // (its frame feedback goes out under it, as in a paused session): wait for it without Python's
+			        // lock, as latest_frame does, so the agent's other threads (a stop watcher among them) go on
+			        nb::gil_scoped_release release;
+			        s = h.stats();
+		        }
 		        nb::dict d;
 		        d["bytes_received"] = s.bytes_received;
 		        d["bytes_sent"] = s.bytes_sent;

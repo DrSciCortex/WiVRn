@@ -28,6 +28,59 @@
 #include <system_error>
 #include <utility>
 
+#ifdef _WIN32
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <thread>
+
+namespace
+{
+// True if the receive that just failed only would have blocked: the Windows shim reports this for a receive with
+// nothing pending, and for an ICMP error it drops; neither is a failure of the connection
+bool would_block()
+{
+	return WSAGetLastError() == WSAEWOULDBLOCK;
+}
+
+// True if the UDP send that just failed found the system's buffers full (WSAENOBUFS) or would have blocked: its
+// datagrams are lost, as UDP allows, and the connection is fine
+bool send_buffers_full()
+{
+	int err = WSAGetLastError();
+	return err == WSAENOBUFS or err == WSAEWOULDBLOCK;
+}
+
+// Datagrams dropped that way are counted, and said on stderr at most once a second, so that a lasting condition
+// doesn't go unseen (a stream that stops this way stops the session's frames)
+void note_dropped(size_t n)
+{
+	static std::atomic<unsigned long long> dropped{0};
+	static std::atomic<long long> last_line_ms{0};
+	unsigned long long total = dropped += n;
+	long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
+	                        std::chrono::steady_clock::now().time_since_epoch())
+	                        .count();
+	long long last = last_line_ms.load();
+	if (now - last >= 1000 and last_line_ms.compare_exchange_strong(last, now))
+		std::fprintf(stderr, "UDP send: the system's buffers are full; %llu datagram(s) dropped so far\n", total);
+}
+
+// A UDP receive that finds the system's buffers full (WSAENOBUFS): what was to come may be lost, as UDP allows, not the
+// connection, unless it lasts 5 s in this thread (wivrn::full_buffers: then a failure, as before, so that a lasting
+// condition still pauses the session rather than leave it deaf). Seen in practice as a
+// "Session paused" after a UDP receive, on a PC short of memory
+thread_local wivrn::full_buffers receive_full{"UDP receive"};
+
+// A TCP send or receive that finds them full is tried again: a send after a millisecond or so, with the same data (a
+// blocking WSASend that fails most likely sent nothing; were it otherwise, the resent bytes would put the stream out of
+// step, and the session would end, as it did before), a receive at the next one, until it has lasted 5 s. Seen in
+// practice on the session's poll and on TCP sends
+thread_local wivrn::full_buffers tcp_send_full{"TCP send"};
+thread_local wivrn::full_buffers tcp_receive_full{"TCP receive"};
+} // namespace
+#endif
+
 thread_local crypto::encrypt_context wivrn::UDP::encrypter{EVP_aes_128_ctr()};
 std::atomic<uint64_t> wivrn::UDP::iv_counter;
 
@@ -359,9 +412,22 @@ wivrn::deserialization_packet wivrn::UDP::receive_raw()
 	int received = recvmmsg(fd, mmsgs.data(), num_messages, MSG_DONTWAIT, nullptr);
 
 	if (received < 0)
-		throw wivrn::socket_error();
+	{
+#ifdef _WIN32
+		// Nothing to receive after all (or an ICMP error the shim dropped): no packet, not a failure
+		if (would_block())
+			return {};
+		// The system's buffers full: what was to come may be lost, not the connection, unless it lasts 5 s
+		if (wivrn::buffers_full() and not receive_full.too_long())
+			return {};
+#endif
+		throw wivrn::socket_error("UDP receive");
+	}
 	if (received == 0)
 		throw socket_shutdown();
+#ifdef _WIN32
+	receive_full.cleared(); // one got through: not a lasting condition
+#endif
 
 	messages.reserve(received);
 
@@ -422,7 +488,15 @@ size_t wivrn::UDP::send_raw(serialization_packet && packet)
 
 	if (ssize_t sent = ::writev(fd, iovecs.data(), iovecs.size()); sent >= 0)
 		return sent;
-	throw wivrn::socket_error();
+#ifdef _WIN32
+	// The system's buffers full: this datagram is lost, as UDP allows, not the connection
+	if (send_buffers_full())
+	{
+		note_dropped(1);
+		return 0;
+	}
+#endif
+	throw wivrn::socket_error("UDP send");
 }
 
 size_t wivrn::UDP::send_many_raw(std::span<serialization_packet> packets)
@@ -479,7 +553,17 @@ size_t wivrn::UDP::send_many_raw(std::span<serialization_packet> packets)
 
 	// sendmmsg may not send all messages, just consider them as lost for UDP
 	if (sendmmsg(fd, mmsgs.data(), mmsgs.size(), 0) < 0)
-		throw wivrn::socket_error();
+	{
+#ifdef _WIN32
+		// so are all of them when the system's buffers are full
+		if (send_buffers_full())
+		{
+			note_dropped(packets.size());
+			return 0;
+		}
+#endif
+		throw wivrn::socket_error("UDP send");
+	}
 	return sent;
 }
 
@@ -516,8 +600,18 @@ wivrn::deserialization_packet wivrn::TCP::receive_raw()
 	{
 		ssize_t received_size = recv_nonblocking(fd, data.data() + data.size(), capacity_left);
 
+#ifdef _WIN32
+		// Nothing new yet, not a failure: only what is already buffered, as receive_pending parses it
+		if (received_size < 0 and would_block())
+			return receive_pending();
+		// The system's buffers full: nothing was taken; the same, until it has lasted 5 s (the loop may spin)
+		if (received_size < 0 and wivrn::buffers_full() and not tcp_receive_full.too_long())
+			return receive_pending();
+		if (received_size >= 0)
+			tcp_receive_full.cleared();
+#endif
 		if (received_size < 0)
-			throw wivrn::socket_error();
+			throw wivrn::socket_error("TCP receive");
 
 		if (received_size == 0)
 			throw socket_shutdown{};
@@ -605,7 +699,20 @@ size_t wivrn::TCP::send_raw(serialization_packet && packet)
 			throw socket_shutdown{};
 
 		if (sent < 0)
+		{
+#ifdef _WIN32
+			// The system's buffers full: most likely nothing was sent (see tcp_send_full); tried again, up to 5 s
+			if (wivrn::buffers_full() and not tcp_send_full.too_long())
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				continue;
+			}
+#endif
 			throw wivrn::socket_error();
+		}
+#ifdef _WIN32
+		tcp_send_full.cleared();
+#endif
 
 		total_sent += sent;
 
@@ -679,7 +786,20 @@ size_t wivrn::TCP::send_many_raw(std::span<serialization_packet> packets)
 			throw socket_shutdown{};
 
 		if (sent < 0)
+		{
+#ifdef _WIN32
+			// The system's buffers full: most likely nothing was sent (see tcp_send_full); tried again, up to 5 s
+			if (wivrn::buffers_full() and not tcp_send_full.too_long())
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				continue;
+			}
+#endif
 			throw wivrn::socket_error();
+		}
+#ifdef _WIN32
+		tcp_send_full.cleared();
+#endif
 
 		total_sent += sent;
 

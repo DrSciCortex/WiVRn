@@ -84,8 +84,32 @@ int sendmmsg(int fd, mmsghdr * msgvec, unsigned int vlen, int flags);
 int recvmmsg(int fd, mmsghdr * msgvec, unsigned int vlen, int flags, void * timeout);
 // Only F_SETFD/FD_CLOEXEC is supported: marks the socket as not inheritable by child processes
 int fcntl(int fd, int cmd, int arg);
-// WSAPoll, ignoring entries that have no requested events (POSIX callers leave them zeroed)
+// WSAPoll, ignoring entries that have no requested events (POSIX callers leave them zeroed); a WSAPoll that finds the
+// system's buffers full is asked again (wivrn::full_buffers) within the timeout, until that has lasted 5 s
 int poll(pollfd * fds, unsigned long nfds, int timeout);
+
+#include <atomic>
+
+namespace wivrn
+{
+// A call that fails because the system's buffers are full (WSAENOBUFS, seen on a PC short of memory) is a
+// moment's shortage, not yet a failure of the connection. One clock per kind of call and per thread (each user keeps it
+// thread_local, so that another thread's calls, such as an idle loop's poll, never end or take this thread's count):
+// too_long() is false while such failures, with none of that kind getting through in this thread, have lasted less than
+// 5 s, and says so on stderr at most once a second; from 5 s it is true (a failure after all, as before) and the count
+// starts again. cleared() ends the count once a call of that kind gets through. Both keep the thread's last socket error
+struct full_buffers
+{
+	const char * what;
+	std::atomic<long long> since_ms{0}; // steady-clock ms; 0: not now
+	std::atomic<long long> last_line_ms{0};
+	bool too_long();
+	void cleared();
+};
+
+// True if the socket call that just failed found the system's buffers full (WSAENOBUFS)
+bool buffers_full();
+} // namespace wivrn
 
 #else
 
