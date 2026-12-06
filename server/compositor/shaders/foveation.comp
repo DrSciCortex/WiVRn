@@ -41,6 +41,8 @@ layout(set = 0, binding = 2) uniform writeonly restrict image2D luma[3];
 layout(set = 0, binding = 3) uniform writeonly restrict image2D chroma[3];
 
 layout(constant_id = 0) const int alpha_width = 0;
+struct DepthPreviewEye { vec4 range; vec4 scale_bias; };
+layout(push_constant) uniform DepthPreview { DepthPreviewEye eye[2]; } depth;
 
 const mat3 color_space = mat3(
 //         R        G        B
@@ -119,15 +121,30 @@ void main()
 	uint ystep = (ymax - ymin + MAX_SAMPLES - 1) / MAX_SAMPLES;
 
 	vec4 colour = vec4(0);
+	vec4 r = depth.eye[iz].range;
+	bool preview = r.y > r.x;
 	uint count = 0;
 	for (uint y = ymin ; y < ymax; y += ystep) {
 		for (uint x = xmin ; x < xmax; x += xstep) {
-			colour += texelFetch(source[iz], ivec2(x, y), 0);
+			ivec2 pixel = ivec2(x, y);
+			if (preview) {
+				vec4 uv = depth.eye[iz].scale_bias;
+				pixel = ivec2(floor((vec2(pixel) + 0.5) * uv.xy + uv.zw));
+			}
+			colour += texelFetch(source[iz], pixel, 0);
 			++count;
 		}
 	}
 	colour /= max(count, 1);
-	colour.xyz = rgb_to_ycbcr(from_linear_to_srgb(colour.rgb));
+	if (preview) {
+		// Perspective depth is linear in reciprocal axial distance. This also
+		// handles reversed Z and an infinite far plane (reciprocal zero).
+		float t = clamp((colour.r - r.x) / (r.y - r.x), 0.0, 1.0);
+		float inverse_metres = mix(r.z, r.w, t);
+		colour = vec4(inverse_metres / (1.0 + inverse_metres), 0.5, 0.5, 1.0);
+	} else {
+		colour.xyz = rgb_to_ycbcr(from_linear_to_srgb(colour.rgb));
+	}
 
 	if (iz == 0)
 		imageStore(luma[0], ivec2(ix, iy), vec4(colour.x));

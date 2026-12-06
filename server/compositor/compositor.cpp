@@ -63,6 +63,7 @@ static auto renderdoc()
 #endif
 
 DEBUG_GET_ONCE_LOG_OPTION(log, "XRT_COMPOSITOR_LOG", U_LOGGING_INFO)
+DEBUG_GET_ONCE_BOOL_OPTION(preview_scene_depth, "WIVRN_PREVIEW_SCENE_DEPTH", false)
 
 namespace details
 {
@@ -324,6 +325,7 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 	std::array<vk::ImageView, 2> src;
 	std::array<xrt_rect, 2> src_rect;
 	std::array<xrt_fov, 2> src_fov;
+	std::array<wivrn::foveation::depth_preview_eye, 2> depth{};
 
 	beman::inplace_vector::inplace_vector<vk::ImageMemoryBarrier2, 4> image_barriers;
 
@@ -333,6 +335,12 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 	     layer_accum.layers[0].data.type == XRT_LAYER_PROJECTION_DEPTH))
 	{
 		const auto & layer = layer_accum.layers[0];
+		bool preview = layer.data.type == XRT_LAYER_PROJECTION_DEPTH && debug_get_bool_option_preview_scene_depth();
+		for (int eye = 0; preview && eye < 2; ++eye)
+		{
+			const auto & d = layer.data.depth.d[eye];
+			preview = d.max_depth > d.min_depth && d.near_z > 0 && d.far_z > 0 && d.near_z != d.far_z;
+		}
 		for (int view = 0; view < 2; ++view)
 		{
 			const auto & data = (layer.data.type == XRT_LAYER_PROJECTION ? layer.data.proj.v : layer.data.depth.v)[view];
@@ -341,6 +349,18 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 			        layer.data.flags,
 			        data.sub.array_index);
 			src_rect[view] = data.sub.rect;
+			if (preview)
+			{
+				const auto & d = layer.data.depth.d[view];
+				auto sc = reinterpret_cast<struct comp_swapchain *>(comp_layer_get_depth_swapchain(&layer, view));
+				src[view] = sc->images[d.sub.image_index].views.alpha[d.sub.array_index];
+				const auto & c = data.sub.rect;
+				const auto & z = d.sub.rect;
+				const float sx = float(z.extent.w) / c.extent.w;
+				const float sy = float(z.extent.h) / c.extent.h;
+				depth[view] = {d.min_depth, d.max_depth, 1.f / d.near_z, 1.f / d.far_z,
+				               sx, sy, z.offset.w - c.offset.w * sx, z.offset.h - c.offset.h * sy};
+			}
 			src_fov[view] = data.fov;
 			flip_y = layer.data.flip_y;
 			view_info.pose[view] = xrt_cast(data.pose);
@@ -420,7 +440,7 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 	        src,
 	        src_rect,
 	        src_fov,
-	        view_info.alpha);
+	        view_info.alpha, depth);
 
 	for (auto & encoder: encoders)
 	{

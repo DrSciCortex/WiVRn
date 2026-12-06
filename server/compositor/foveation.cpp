@@ -48,9 +48,9 @@ vk::raii::Sampler make_sampler(wivrn::vk_bundle & vk)
 	vk::raii::Sampler res(
 	        vk.device,
 	        vk::SamplerCreateInfo{
-	                .magFilter = vk::Filter::eLinear,
-	                .minFilter = vk::Filter::eLinear,
-	                .mipmapMode = vk::SamplerMipmapMode::eLinear,
+	                .magFilter = vk::Filter::eNearest,
+	                .minFilter = vk::Filter::eNearest,
+	                .mipmapMode = vk::SamplerMipmapMode::eNearest,
 	                .addressModeU = vk::SamplerAddressMode::eClampToBorder,
 	                .addressModeV = vk::SamplerAddressMode::eClampToBorder,
 	                .addressModeW = vk::SamplerAddressMode::eClampToBorder,
@@ -101,10 +101,14 @@ vk::raii::DescriptorSetLayout make_ds_layout(wivrn::vk_bundle & vk)
 
 vk::raii::PipelineLayout make_layout(wivrn::vk_bundle & vk, vk::DescriptorSetLayout ds_layout)
 {
+	vk::PushConstantRange depth_range{.stageFlags = vk::ShaderStageFlagBits::eCompute,
+	                                  .size = sizeof(std::array<wivrn::foveation::depth_preview_eye, 2>)};
 	vk::raii::PipelineLayout res(vk.device,
 	                             vk::PipelineLayoutCreateInfo{
 	                                     .setLayoutCount = 1,
 	                                     .pSetLayouts = &ds_layout,
+	                                     .pushConstantRangeCount = 1,
+	                                     .pPushConstantRanges = &depth_range,
 	                             });
 	vk.name(*res, "foveation pipeline layout");
 	return res;
@@ -502,7 +506,7 @@ std::array<to_headset::foveation_parameter, 2> foveation::foveate(
         std::array<vk::ImageView, 2> src,
         std::array<xrt_rect, 2> src_rect,
         std::array<xrt_fov, 2> src_fov,
-        bool alpha)
+        bool alpha, const std::array<depth_preview_eye, 2> & depth)
 {
 	update_ubo(cmd, flip_y, src_rect, src_fov);
 
@@ -565,6 +569,7 @@ std::array<to_headset::foveation_parameter, 2> foveation::foveate(
 	device.updateDescriptorSets(writes, {});
 
 	cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *pipeline[alpha]);
+	cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(depth), depth.data());
 	cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *layout, 0, descriptor_set, {});
 	cmd.dispatch(divide_and_round_up(foveated_size.width, 8),
 	             divide_and_round_up(foveated_size.height, 8),

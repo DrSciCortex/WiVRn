@@ -93,6 +93,28 @@ The virtual headset in `agent` already sends hand joints and Touch controller
 inputs. Physical CyberFingers use the same WiVRn controller device, with optical
 tracking from the headset and buttons, stick and IMU reports from the bridge.
 
+### Preview an application's scene depth
+
+The Windows OpenXR runtime accepts `XR_KHR_composition_layer_depth`. A renderer
+or mod can chain an `XrCompositionLayerDepthInfoKHR` to each projection view at
+`xrEndFrame`. Supply the matching depth swapchain subimage, normalized depth
+range, and clip distances in metres for each eye.
+
+To inspect the result with a 26.11 headset client, start the dashboard from
+PowerShell with the preview enabled in its environment.
+
+```powershell
+$env:WIVRN_PREVIEW_SCENE_DEPTH = '1'
+& .\build-win\server\wivrn-dashboard.exe
+```
+
+For frames containing one stereo projection layer with depth in both eyes, the
+server displays depth as grayscale in the video stream. Near surfaces appear
+bright and distant surfaces dark, with intensity `1 / (1 + distance_in_metres)`
+before video encoding. Other layer configurations display their regular color.
+To return to color, close the dashboard, remove the environment variable with
+`Remove-Item Env:WIVRN_PREVIEW_SCENE_DEPTH`, and relaunch it.
+
 ## Profiling / tracing build
 
 To build the server with Perfetto tracing for local profiling, use the `server-tracing` preset (it is the `server` preset plus `WIVRN_USE_PERFETTO=ON`):

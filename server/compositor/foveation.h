@@ -36,6 +36,15 @@ struct vk_bundle;
 
 class foveation
 {
+public:
+	// Matches DepthPreviewEye in foveation.comp. A zero range selects color.
+	struct depth_preview_eye
+	{
+		float min_depth, max_depth, inv_near, inv_far;
+		float scale_x, scale_y, offset_x, offset_y;
+	};
+
+private:
 	std::mutex mutex;
 
 	const vk::Extent3D foveated_size; // per eye
@@ -84,6 +93,6 @@ public:
 	        std::array<vk::ImageView, 2> src,
 	        std::array<xrt_rect, 2> src_rect,
 	        std::array<xrt_fov, 2> src_fov,
-	        bool alpha);
+	        bool alpha, const std::array<depth_preview_eye, 2> & depth);
 };
 } // namespace wivrn
