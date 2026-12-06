@@ -67,9 +67,14 @@ struct configuration
 	std::string listen_address = "127.0.0.1";
 
 	// Windows audio (WASAPI) backend.
-	// Speaker: "process" (loopback of the application started by the server, falls back to "system"), "system"
-	// (loopback of the default output device), "none", or part of the name of a capture device.
+	// Speaker: "process" (loopback of the application started by the server and its children; never a device: if
+	// that fails, it stays silent and logs why), "system" (loopback of the default output device), "none", or part of
+	// the name of a capture device.
 	std::string audio_speaker_capture = "process";
+	// With "process", when the application is a launcher: the file name of the one program it starts (such as
+	// "Game.exe"), whose own process and children are then captured instead of the launcher's. Empty: the
+	// application's own.
+	std::string audio_speaker_capture_child;
 	// Microphone: part of the name of the output device that receives the headset microphone, typically a virtual
 	// cable such as "CABLE Input"; the application then records from the other end. Empty disables the microphone.
 	std::string audio_mic_device;

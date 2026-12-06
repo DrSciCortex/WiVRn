@@ -221,6 +221,9 @@ configuration::configuration()
 		if (auto it = json.find("audio-speaker-capture"); it != json.end())
 			audio_speaker_capture = *it;
 
+		if (auto it = json.find("audio-speaker-capture-child"); it != json.end())
+			audio_speaker_capture_child = *it;
+
 		if (auto it = json.find("audio-mic-device"); it != json.end())
 			audio_mic_device = *it;
 

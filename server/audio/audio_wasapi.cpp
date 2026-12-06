@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <memory>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -40,6 +41,7 @@
 #include <functiondiscoverykeys_devpkey.h>
 #include <mmdeviceapi.h>
 #include <windows.h>
+#include <tlhelp32.h> // after windows.h
 #include <wrl/client.h>
 #include <wrl/implements.h>
 
@@ -138,6 +140,85 @@ ComPtr<IMMDevice> find_device(EDataFlow flow, const std::string & part, std::vec
 	return found;
 }
 
+struct handle_closer
+{
+	void operator()(HANDLE h) const
+	{
+		CloseHandle(h);
+	}
+};
+using unique_handle = std::unique_ptr<void, handle_closer>;
+
+uint64_t filetime(const FILETIME & t)
+{
+	return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+}
+
+// When a process started, in FILETIME units (0 if it can't be read)
+uint64_t process_start(HANDLE process)
+{
+	FILETIME created{}, exited{}, kernel{}, user{};
+	return GetProcessTimes(process, &created, &exited, &kernel, &user) ? filetime(created) : 0;
+}
+
+uint64_t process_start(uint32_t pid)
+{
+	unique_handle process{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)};
+	return process ? process_start(process.get()) : 0;
+}
+
+// The file name of a process's image, for the log ("?" if it can't be read)
+std::string process_name(uint32_t pid)
+{
+	std::wstring path;
+	if (HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid))
+	{
+		path.resize(4 * MAX_PATH);
+		DWORD size = static_cast<DWORD>(path.size());
+		path.resize(QueryFullProcessImageNameW(process, 0, path.data(), &size) ? size : 0);
+		CloseHandle(process);
+	}
+	auto name = narrow(path.substr(path.find_last_of(L"\\/") + 1)); // npos + 1 is 0: the whole path
+	return name.empty() ? "?" : name;
+}
+
+// The process whose file is `name` (case insensitive) that `parent` started: its ID in `pid`, and the process held open,
+// which keeps that ID from being given to another process while it is held; empty if there is none. Only a process
+// that started after `parent` and before the snapshot that found it: one whose record names a parent ID since reused,
+// or one that took a found child's ID after that child ended, is not it
+unique_handle started_child(uint32_t parent, const std::string & name, uint32_t & pid)
+{
+	pid = 0;
+	uint64_t parent_start = process_start(parent);
+	if (parent_start == 0)
+		return {};
+	FILETIME now{};
+	GetSystemTimeAsFileTime(&now);
+	uint64_t before_snapshot = filetime(now);
+	unique_handle snapshot{CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)};
+	if (snapshot.get() == INVALID_HANDLE_VALUE)
+	{
+		snapshot.release(); // not a handle to close
+		return {};
+	}
+	auto wanted = lower(widen(name));
+	PROCESSENTRY32W entry{};
+	entry.dwSize = sizeof(entry);
+	for (BOOL more = Process32FirstW(snapshot.get(), &entry); more; more = Process32NextW(snapshot.get(), &entry))
+	{
+		if (entry.th32ParentProcessID != parent or lower(entry.szExeFile) != wanted)
+			continue;
+		unique_handle child{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID)};
+		uint64_t start = child ? process_start(child.get()) : 0;
+		if (start != 0 and start >= parent_start and start < before_snapshot)
+		{
+			pid = entry.th32ProcessID;
+			return child;
+		}
+	}
+	return {};
+}
+
 WAVEFORMATEX pcm16_format(uint8_t channels, uint32_t sample_rate)
 {
 	WAVEFORMATEX format{};
@@ -208,6 +289,11 @@ class wasapi_device : public audio_device
 	to_headset::audio_stream_description desc;
 
 	std::string speaker_mode;
+	std::string speaker_child;
+	// The launcher's program whose sound is captured, held open for the session: a process's ID passes to no other
+	// process while a handle to it is open, so the capture's target stays that process, even after it ends. Declared
+	// before the threads, it is closed after they are joined
+	unique_handle speaker_target;
 	std::string mic_device;
 
 	utils::ring_buffer<audio_data, 100> mic_samples;
@@ -223,6 +309,7 @@ public:
 	{
 		auto config = configuration();
 		speaker_mode = config.audio_speaker_capture;
+		speaker_child = config.audio_speaker_capture_child;
 		mic_device = config.audio_mic_device;
 
 		com_scope com;
@@ -283,28 +370,46 @@ private:
 			// Wait a little for the application started by the server
 			for (int i = 0; i < 50 and capture_process_id == 0; ++i)
 				std::this_thread::sleep_for(std::chrono::milliseconds(100));
-			if (uint32_t pid = capture_process_id)
+			uint32_t pid = capture_process_id;
+			if (pid == 0)
+				throw std::runtime_error("no application process known");
+			if (not speaker_child.empty())
 			{
-				try
+				// The application is a launcher, and the sound is that of the one program it starts: the launcher's
+				// own tree did not carry the program's sound on Windows 11, while the program's own tree
+				// did. Wait a little for the launcher to start it
+				// Opened once per session: a second opening would find the target held, skip the search and
+				// capture the launcher's tree
+				if (speaker_target)
+					throw std::runtime_error("the program the application started is captured once per session");
+				uint32_t launcher = pid;
+				for (int i = 0; i < 100 and not speaker_target; ++i)
 				{
-					auto client = process_loopback_client(pid);
-					flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
-					U_LOG_I("Speaker: capturing the audio of process %u and its children", pid);
-					return client;
+					speaker_target = started_child(launcher, speaker_child, pid);
+					if (not speaker_target)
+						std::this_thread::sleep_for(std::chrono::milliseconds(100));
 				}
-				catch (std::exception & e)
-				{
-					U_LOG_W("Process loopback failed (%s), capturing the default output device instead", e.what());
-				}
+				if (not speaker_target)
+					throw std::runtime_error("no process \"" + speaker_child + "\" started by the application, process " +
+					                         std::to_string(launcher));
+				U_LOG_I("Speaker: the application, process %u (%s), started process %u (%s)",
+				        launcher,
+				        process_name(launcher).c_str(),
+				        pid,
+				        process_name(pid).c_str());
 			}
-			else
-				U_LOG_I("Speaker: no application process known, capturing the default output device");
+			// This process tree or nothing, never a device: a device's sound is everything the PC plays. A failure
+			// here ends run_speaker, which sends nothing more and says why
+			auto client = process_loopback_client(pid);
+			flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
+			U_LOG_I("Speaker: capturing the audio of process %u (%s) and its children", pid, process_name(pid).c_str());
+			return client;
 		}
 
 		ComPtr<IMMDeviceEnumerator> enumerator;
 		check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)), "MMDeviceEnumerator");
 		ComPtr<IMMDevice> device;
-		if (speaker_mode == "process" or speaker_mode == "system")
+		if (speaker_mode == "system")
 		{
 			check(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device), "GetDefaultAudioEndpoint");
 			flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
@@ -344,13 +449,17 @@ private:
 				// Loopback streams do not reliably signal events: poll at twice the engine period
 				std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
+				// A capture lost here (its device changed under it) ends a process capture by the check below,
+				// through run_speaker's one line, and stays silent, with no word in the log, in the other modes. Its
+				// reopening belongs here, through open_speaker_source
 				UINT32 packet_frames = 0;
-				while (SUCCEEDED(capture->GetNextPacketSize(&packet_frames)) and packet_frames > 0)
+				HRESULT hr = S_OK;
+				while (SUCCEEDED(hr = capture->GetNextPacketSize(&packet_frames)) and packet_frames > 0)
 				{
 					BYTE * data = nullptr;
 					UINT32 frames = 0;
 					DWORD buffer_flags = 0;
-					if (FAILED(capture->GetBuffer(&data, &frames, &buffer_flags, nullptr, nullptr)))
+					if (FAILED(hr = capture->GetBuffer(&data, &frames, &buffer_flags, nullptr, nullptr)))
 						break;
 
 					chunk.resize(frames * frame_size);
@@ -372,12 +481,18 @@ private:
 						U_LOG_D("Failed to send audio data: %s", e.what());
 					}
 				}
+				if (speaker_mode == "process")
+					check(hr, "speaker capture lost");
 			}
 			client->Stop();
 		}
 		catch (std::exception & e)
 		{
-			U_LOG_E("Speaker capture stopped: %s", e.what());
+			// the one line for a process capture that gives no sound, whichever step failed
+			if (speaker_mode == "process")
+				U_LOG_E("Speaker: process mode: silent for the rest of this session: %s", e.what());
+			else
+				U_LOG_E("Speaker capture stopped: %s", e.what());
 		}
 	}
 
