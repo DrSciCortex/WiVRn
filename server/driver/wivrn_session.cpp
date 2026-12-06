@@ -21,6 +21,7 @@
 #include "wivrn_session.h"
 
 #include "accept_connection.h"
+#include "utils/strlcpy.h"
 #include "application.h"
 #include "configuration.h"
 #include "driver/app_pacer.h"

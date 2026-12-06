@@ -93,13 +93,6 @@ FetchContent_MakeAvailable(monado)
 if (WIVRN_BUILD_SERVER)
 	add_executable(wivrn-server
 			accept_connection.cpp
-			active_runtime.cpp
-			avahi_publisher.cpp
-			hostname.cpp
-			main.cpp
-			sleep_inhibitor.cpp
-			start_application.cpp
-			start_systemd_unit.cpp
 			ipc_server_cb.cpp
 			target_instance_wivrn.cpp
 			wivrn_ipc.cpp
@@ -132,7 +125,6 @@ if (WIVRN_BUILD_SERVER)
 			driver/wivrn_fb_face2_tracker.cpp
 			driver/wivrn_htc_face_tracker.cpp
 			driver/wivrn_generic_tracker.cpp
-			driver/wivrn_uinput.cpp
 			driver/wivrn_session.cpp
 			driver/wivrn_connection.cpp
 			driver/xrt_cast.cpp
@@ -141,6 +133,28 @@ if (WIVRN_BUILD_SERVER)
 			utils/wivrn_trace.cpp
 			utils/gpu_timestamp_pool.cpp
 		)
+	if(WIN32)
+		# Windows replacements for fork(), glib, avahi, logind, uinput and pipewire
+		target_sources(wivrn-server PRIVATE
+			win32/main_win32.cpp
+			win32/platform_win32.cpp
+			driver/wivrn_uinput_win32.cpp
+			audio/audio_wasapi.cpp
+			)
+		target_link_libraries(wivrn-server PRIVATE ws2_32 mmdevapi ole32 shell32)
+	else()
+		target_sources(wivrn-server PRIVATE
+			active_runtime.cpp
+			avahi_publisher.cpp
+			hostname.cpp
+			main.cpp
+			sleep_inhibitor.cpp
+			start_application.cpp
+			start_systemd_unit.cpp
+			driver/wivrn_uinput.cpp
+			)
+	endif()
+
 	target_compile_features(wivrn-server PRIVATE cxx_std_20)
 	target_compile_definitions(wivrn-server PRIVATE VULKAN_HPP_NO_CONSTRUCTORS)
 
@@ -217,6 +231,7 @@ if (WIVRN_BUILD_SERVER)
 		target_link_libraries(wivrn-server PRIVATE PkgConfig::libpipewire)
 	endif()
 
+	if(NOT WIN32)
 	# Generate dbus interface code as a separate target to avoid warnings in generated code
 	add_custom_command(OUTPUT wivrn_server_dbus.c wivrn_server_dbus.h
 			   COMMAND ${GDBUS_CODEGEN} ${CMAKE_CURRENT_SOURCE_DIR}/../dbus/io.github.wivrn.Server.xml --interface-prefix io.github.wivrn --generate-c-code wivrn_server_dbus --c-namespace Wivrn
@@ -241,6 +256,8 @@ if (WIVRN_BUILD_SERVER)
 	target_sources(wivrn-server-dbus PRIVATE
 		${CMAKE_CURRENT_BINARY_DIR}/systemd_manager.c ${CMAKE_CURRENT_BINARY_DIR}/systemd_manager.h
 		${CMAKE_CURRENT_BINARY_DIR}/systemd_unit.c ${CMAKE_CURRENT_BINARY_DIR}/systemd_unit.h)
+	target_link_libraries(wivrn-server PRIVATE PkgConfig::AVAHI)
+	endif()
 
 	target_link_libraries(
 		wivrn-server
@@ -257,7 +274,6 @@ if (WIVRN_BUILD_SERVER)
 			xrt-external-openxr
 			xrt-interfaces
 
-			PkgConfig::AVAHI
 			Eigen3::Eigen
 			wivrn-common
 			wivrn-common-server
@@ -276,18 +292,38 @@ if (WIVRN_BUILD_SERVER)
 
 	target_compile_definitions(wivrn-server PRIVATE JSON_DIAGNOSTICS=1)
 
-	configure_file(dist/wivrn.service.in wivrn.service)
-	install(FILES ${CMAKE_CURRENT_BINARY_DIR}/wivrn.service
-		DESTINATION lib/systemd/user/)
+	if(NOT WIN32)
+		configure_file(dist/wivrn.service.in wivrn.service)
+		install(FILES ${CMAKE_CURRENT_BINARY_DIR}/wivrn.service
+			DESTINATION lib/systemd/user/)
 
-	install(FILES dist/firewalld-wivrn.xml
-		RENAME wivrn.xml
-		DESTINATION lib/firewalld/services)
+		install(FILES dist/firewalld-wivrn.xml
+			RENAME wivrn.xml
+			DESTINATION lib/firewalld/services)
+	endif()
 
 	install(TARGETS wivrn-server)
 endif()
 
-if (WIVRN_BUILD_SERVER_LIBRARY)
+if (WIVRN_BUILD_SERVER_LIBRARY AND WIN32)
+	# The OpenXR runtime DLL and its manifest sit next to wivrn-server.exe, in the build tree and when installed.
+	# Applications select the runtime per process with XR_RUNTIME_JSON; the registry is never touched.
+	set_target_properties(${RUNTIME_TARGET} PROPERTIES
+		EXCLUDE_FROM_ALL FALSE
+		OUTPUT_NAME openxr_wivrn
+		RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+		LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+	file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/openxr_wivrn.json [=[{
+    "file_format_version": "1.0.0",
+    "runtime": {
+        "name": "WiVRn",
+        "library_path": "./openxr_wivrn.dll"
+    }
+}
+]=])
+	install(TARGETS ${RUNTIME_TARGET} RUNTIME DESTINATION bin LIBRARY DESTINATION bin)
+	install(FILES ${CMAKE_CURRENT_BINARY_DIR}/openxr_wivrn.json DESTINATION bin)
+elseif (WIVRN_BUILD_SERVER_LIBRARY)
 	set_target_properties(${RUNTIME_TARGET} PROPERTIES EXCLUDE_FROM_ALL FALSE)
 	set_target_properties(monado PROPERTIES EXCLUDE_FROM_ALL FALSE)
 

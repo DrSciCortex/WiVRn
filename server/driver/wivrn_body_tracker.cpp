@@ -18,6 +18,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <utility>
 #include "wivrn_body_tracker.h"
 #include "driver/pose_list.h"
 #include "driver/wivrn_generic_tracker.h"
@@ -84,7 +85,7 @@ static inline bool is_joint_set_active(wivrn::from_headset::body_type body_type,
 			return set.body_joint_set_bd.is_active;
 		default:
 			assert(false);
-			__builtin_unreachable();
+			std::unreachable();
 	}
 }
 
@@ -131,7 +132,7 @@ xrt_body_joint_set body_joints_list::interpolate(const xrt_body_joint_set & a, c
 			break;
 		default:
 			assert(false);
-			__builtin_unreachable();
+			std::unreachable();
 	}
 	return result;
 }
@@ -163,7 +164,7 @@ xrt_body_joint_set body_joints_list::extrapolate(const xrt_body_joint_set & a, c
 			break;
 		default:
 			assert(false);
-			__builtin_unreachable();
+			std::unreachable();
 	}
 	return result;
 }
@@ -332,7 +333,7 @@ wivrn_body_tracker::wivrn_body_tracker(xrt_device * hmd, wivrn::wivrn_session & 
 			break;
 		default:
 			assert(false);
-			__builtin_unreachable();
+			std::unreachable();
 	}
 
 	inputs = inputs_array.data();

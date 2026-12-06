@@ -114,8 +114,8 @@ std::variant<wivrn::vdf::string, std::vector<wivrn::vdf::keyvalue>> read_value(c
 
 bool wivrn::vdf::string::operator==(const char * b) const
 {
-	const char * a = data.begin();
-	for (; a != data.end(); ++a, ++b)
+	const char * a = data.data();
+	for (; a != data.data() + data.size(); ++a, ++b)
 	{
 		if (*b == '\0')
 			return false;
@@ -123,7 +123,7 @@ bool wivrn::vdf::string::operator==(const char * b) const
 		{
 			++a;
 			// This should be taken care of by the parser
-			assert(a != data.end());
+			assert(a != data.data() + data.size());
 		}
 
 		if (std::tolower(*b) != std::tolower(*a))
@@ -134,7 +134,7 @@ bool wivrn::vdf::string::operator==(const char * b) const
 
 wivrn::vdf::root::root(const std::filesystem::path & file)
 {
-	boost::iostreams::mapped_file in{file};
+	boost::iostreams::mapped_file in{file.string()};
 	opaque = in;
 
 	const char * pos = in.begin();

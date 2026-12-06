@@ -26,6 +26,10 @@
 #include "audio_pipewire.h"
 #endif
 
+#ifdef _WIN32
+#include "audio_wasapi.h"
+#endif
+
 std::unique_ptr<wivrn::audio_device> wivrn::audio_device::create(
         const std::string & source_name,
         const std::string & source_description,
@@ -36,6 +40,10 @@ std::unique_ptr<wivrn::audio_device> wivrn::audio_device::create(
 {
 #if WIVRN_USE_PIPEWIRE
 	if (auto res = create_pipewire_handle(source_name, source_description, sink_name, sink_description, info, session))
+		return res;
+#endif
+#ifdef _WIN32
+	if (auto res = create_wasapi_handle(info, session))
 		return res;
 #endif
 	U_LOG_W("No audio backend available");

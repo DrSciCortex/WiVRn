@@ -14,6 +14,12 @@ if(ANDROID)
     list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake/android)
 endif()
 
+if(MSVC)
+    # UTF-8 sources, large template-heavy objects, a __cplusplus that tells the truth
+    add_compile_options(/utf-8 /bigobj $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS _WIN32_WINNT=0x0A00)
+endif()
+
 # Default to PIC code
 include(CheckPIESupported)
 check_pie_supported()
@@ -31,6 +37,13 @@ if (GIT_TAG AND (GIT_DESC OR GIT_COMMIT))
 	message(FATAL_ERROR "cannot use GIT_DESC or GIT_COMMIT when using GIT_TAG")
 endif()
 
+if(WIN32)
+    # Linux-only backends (vaapi, pipewire, avahi, dbus, systemd) are replaced or dropped on Windows
+    set(_WIVRN_LINUX_ONLY_DEFAULT OFF)
+else()
+    set(_WIVRN_LINUX_ONLY_DEFAULT ON)
+endif()
+
 option(WIVRN_USE_SYSTEM_FREETYPE "Use system FreeType" ON)
 option(WIVRN_USE_SYSTEM_BOOST "Use system Boost headers" ON)
 option(WIVRN_USE_SYSTEM_OPENXR "Use system OpenXR headers" ON)
@@ -42,7 +55,7 @@ option(WIVRN_BUILD_CLIENT "Build WiVRn client" OFF)
 option(WIVRN_BUILD_SERVER "Build WiVRn server" ON)
 option(WIVRN_BUILD_SERVER_LIBRARY "Build OpenXR library for WiVRn server" ${WIVRN_BUILD_SERVER})
 option(WIVRN_BUILD_DASHBOARD "Build WiVRn dashboard" OFF)
-option(WIVRN_BUILD_WIVRNCTL "Build wivrnctl" ON)
+option(WIVRN_BUILD_WIVRNCTL "Build wivrnctl" ${_WIVRN_LINUX_ONLY_DEFAULT})
 option(WIVRN_BUILD_DISSECTOR "Build Wireshark dissector" OFF)
 option(WIVRN_BUILD_TEST "Build test binaries" OFF)
 option(WIVRN_WERROR "Treat warnings as errors" OFF)
@@ -54,10 +67,14 @@ if(WIVRN_OPTIMIZE_SHADERS AND WIVRN_DEBUG_SHADERS)
     message(FATAL_ERROR "WIVRN_OPTIMIZE_SHADERS and WIVRN_DEBUG_SHADERS are incompatible")
 endif()
 
-option(WIVRN_USE_NVENC "Enable nvenc (Nvidia) hardware encoder" ON)
-option(WIVRN_USE_VAAPI "Enable vaapi (AMD/Intel) hardware encoder" ON)
+option(WIVRN_USE_NVENC "Enable nvenc (Nvidia) hardware encoder" ${_WIVRN_LINUX_ONLY_DEFAULT})
+option(WIVRN_USE_VAAPI "Enable vaapi (AMD/Intel) hardware encoder" ${_WIVRN_LINUX_ONLY_DEFAULT})
 option(WIVRN_USE_VULKAN_ENCODE "Enable vulkan video encoder" ON)
 option(WIVRN_USE_X264 "Enable x264 software encoder" ON)
+
+if(WIN32 AND (WIVRN_USE_VAAPI OR WIVRN_BUILD_DASHBOARD OR WIVRN_BUILD_WIVRNCTL))
+    message(FATAL_ERROR "WIVRN_USE_VAAPI, WIVRN_BUILD_DASHBOARD and WIVRN_BUILD_WIVRNCTL are not available on Windows")
+endif()
 
 option(WIVRN_USE_PERFETTO "Enable Perfetto tracing via the Perfetto SDK (server only)" OFF)
 option(WIVRN_TRACE_MONADO "Also instrument Monado (percetto) under the same WIVRN_TRACING switch; pulls in a second Perfetto runtime, system backend only. Requires WIVRN_USE_PERFETTO" OFF)
@@ -65,15 +82,15 @@ if(WIVRN_TRACE_MONADO AND NOT WIVRN_USE_PERFETTO)
 	message(FATAL_ERROR "WIVRN_TRACE_MONADO=ON requires WIVRN_USE_PERFETTO=ON")
 endif()
 
-option(WIVRN_USE_PIPEWIRE "Enable pipewire backend" ON)
+option(WIVRN_USE_PIPEWIRE "Enable pipewire backend" ${_WIVRN_LINUX_ONLY_DEFAULT})
 
 set(OVR_COMPAT_SEARCH_PATH "/opt/xrizer:/usr/local/lib/OpenComposite:/usr/lib/OpenComposite:/opt/OpenComposite:/opt/opencomposite:/opt/VapoR:/usr/local/lib/VapoR"
     CACHE STRING "List of places to search for the OpenVR compatibility layer, separated by :")
 
 option(WIVRN_FEATURE_DEBUG_GUI "Enable Monado debug GUI" OFF)
 option(WIVRN_FEATURE_RENDERDOC "Support renderdoc" OFF)
-option(WIVRN_FEATURE_SOLARXR "Enable SolarXR driver" ON)
-option(WIVRN_FEATURE_STEAMVR_LIGHTHOUSE "Enable SteamVR Lighthouse driver" ON)
+option(WIVRN_FEATURE_SOLARXR "Enable SolarXR driver" ${_WIVRN_LINUX_ONLY_DEFAULT})
+option(WIVRN_FEATURE_STEAMVR_LIGHTHOUSE "Enable SteamVR Lighthouse driver" ${_WIVRN_LINUX_ONLY_DEFAULT})
 
 set(WIVRN_CSS "${CMAKE_SOURCE_DIR}/images/wivrn-local.css" CACHE STRING "Stylesheet to use to render SVGs" )
 
@@ -105,7 +122,12 @@ if(ENABLE_COLOURED_OUTPUT)
 	endif()
 endif()
 
-find_package(PkgConfig REQUIRED)
+if(WIN32)
+    # On Windows the dependencies come from vcpkg (see vcpkg.json), pkg-config is optional
+    find_package(PkgConfig)
+else()
+    find_package(PkgConfig REQUIRED)
+endif()
 find_package(Vulkan REQUIRED)
 find_package(Git)
 if (NEED_COMMON)
@@ -122,7 +144,9 @@ if (WIVRN_USE_SYSTEM_BOOST AND NEED_COMMON)
 endif()
 
 if (WIVRN_BUILD_SERVER)
-    find_program(GDBUS_CODEGEN gdbus-codegen REQUIRED)
+    if (NOT WIN32)
+        find_program(GDBUS_CODEGEN gdbus-codegen REQUIRED)
+    endif()
     if (Vulkan_VERSION  VERSION_LESS "1.4.304")
         message(FATAL_ERROR "Vulkan version must be at least 1.4.304, found ${Vulkan_VERSION}")
     endif()
@@ -137,24 +161,37 @@ if (WIVRN_BUILD_SERVER)
     endif()
 
     if (WIVRN_USE_X264)
-        pkg_check_modules(X264 REQUIRED IMPORTED_TARGET x264)
+        if (WIN32)
+            find_path(X264_INCLUDE_DIR x264.h REQUIRED)
+            find_library(X264_LIBRARY NAMES libx264 x264 REQUIRED)
+            add_library(PkgConfig::X264 INTERFACE IMPORTED)
+            target_include_directories(PkgConfig::X264 INTERFACE ${X264_INCLUDE_DIR})
+            target_link_libraries(PkgConfig::X264 INTERFACE ${X264_LIBRARY})
+        else()
+            pkg_check_modules(X264 REQUIRED IMPORTED_TARGET x264)
+        endif()
     endif()
 
     if (WIVRN_USE_PIPEWIRE)
         pkg_check_modules(libpipewire REQUIRED IMPORTED_TARGET libpipewire-0.3)
     endif()
 
-    pkg_check_modules(AVAHI REQUIRED IMPORTED_TARGET avahi-client avahi-glib)
+    if (NOT WIN32)
+        pkg_check_modules(AVAHI REQUIRED IMPORTED_TARGET avahi-client avahi-glib)
+    endif()
     find_package(Eigen3 REQUIRED)
     find_package(nlohmann_json REQUIRED)
     find_package(CLI11 REQUIRED)
 
-    pkg_check_modules(glib2 REQUIRED IMPORTED_TARGET glib-2.0 gio-2.0 gio-unix-2.0)
+    if (NOT WIN32)
+        pkg_check_modules(glib2 REQUIRED IMPORTED_TARGET glib-2.0 gio-2.0 gio-unix-2.0)
 
-    pkg_check_modules(libnotify REQUIRED IMPORTED_TARGET libnotify)
+        pkg_check_modules(libnotify REQUIRED IMPORTED_TARGET libnotify)
+    endif()
 endif()
 
-if (WIVRN_BUILD_DASHBOARD OR WIVRN_BUILD_SERVER)
+# Application icons (svg/png) are only listed on Linux desktops
+if ((WIVRN_BUILD_DASHBOARD OR WIVRN_BUILD_SERVER) AND NOT WIN32)
     pkg_check_modules(librsvg-2.0 REQUIRED IMPORTED_TARGET librsvg-2.0)
     find_package(LibArchive REQUIRED)
     find_package(PNG REQUIRED)
@@ -266,6 +303,15 @@ FetchContent_Declare(spirv-reflect EXCLUDE_FROM_ALL SYSTEM URL https://github.co
                                    URL_HASH SHA256=77f4b5b5630d960d7c17e39ddd5bf2e7dd62e6d8da24259ed14ca5b59783ea35)
 
 file(GLOB MONADO_PATCHES CONFIGURE_DEPENDS patches/monado/*)
+if(WIN32)
+    # No /bin/sh for apply.sh: apply the common patches, then the Windows-only ones, with git apply
+    file(GLOB MONADO_WINDOWS_PATCHES CONFIGURE_DEPENDS patches/monado-windows/*)
+    set(MONADO_PATCH_COMMAND ${CMAKE_COMMAND} -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
+        "-DPATCH_DIRS=${CMAKE_CURRENT_LIST_DIR}/patches/monado|${CMAKE_CURRENT_LIST_DIR}/patches/monado-windows"
+        -P ${CMAKE_CURRENT_LIST_DIR}/cmake/ApplyPatches.cmake)
+else()
+    set(MONADO_PATCH_COMMAND ${CMAKE_CURRENT_LIST_DIR}/patches/apply.sh ${MONADO_PATCHES})
+endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS monado-rev)
 file(STRINGS monado-rev MONADO_REV)
 # Server dependencies
@@ -273,7 +319,7 @@ FetchContent_Declare(monado
     GIT_REPOSITORY   https://gitlab.freedesktop.org/monado/monado.git
     # The flatpak manifest is updated automatically
     GIT_TAG          ${MONADO_REV}
-    PATCH_COMMAND    ${CMAKE_CURRENT_LIST_DIR}/patches/apply.sh ${MONADO_PATCHES}
+    PATCH_COMMAND    ${MONADO_PATCH_COMMAND}
     EXCLUDE_FROM_ALL
 )
 
@@ -288,6 +334,8 @@ add_custom_target(wivrn-version ALL
         -D GIT_DESC="${GIT_DESC}"
         -D GIT_COMMIT="${GIT_COMMIT}"
         -P ${CMAKE_SOURCE_DIR}/cmake/GitVersion.cmake
+        # git must describe this source tree, even when the build directory lives in another repository
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
         BYPRODUCTS ${CMAKE_BINARY_DIR}/version.cpp ${CMAKE_BINARY_DIR}/u_git_tag.cpp
         SOURCES common/version.cpp.in server/u_git_tag.cpp.in
     )
@@ -324,8 +372,16 @@ endif()
 
 add_subdirectory(tools)
 
-foreach(TARGET_NAME wivrn wivrn-server wivrn-dashboard wivrn-common wivrn-dissector wivrnctl)
-    if(TARGET ${TARGET_NAME})
+foreach(TARGET_NAME wivrn wivrn-server wivrn-dashboard wivrn-common wivrn-common-base wivrn-common-server wivrn-dissector wivrnctl)
+    if(TARGET ${TARGET_NAME} AND MSVC)
+        target_compile_options(${TARGET_NAME} PRIVATE
+            /W3 /Zc:preprocessor /fp:fast
+            /wd4244 /wd4267 /wd4305 /wd4996 # narrowing conversions, deprecated CRT names
+        )
+        if (WIVRN_WERROR)
+            target_compile_options(${TARGET_NAME} PRIVATE /WX)
+        endif()
+    elseif(TARGET ${TARGET_NAME})
         target_compile_options(${TARGET_NAME} PRIVATE
             -fdiagnostics-color -Wall -Wextra -pedantic
             -ffast-math

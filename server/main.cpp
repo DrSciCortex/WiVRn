@@ -280,7 +280,7 @@ void start_server(configuration config)
 
 		try
 		{
-			exit(ipc_server_main_common(&server_info, &server_cb, nullptr));
+			exit(ipc_server_main_common(&server_info, &server_cb, &server_cb));
 		}
 		catch (std::exception & e)
 		{
@@ -332,7 +332,8 @@ void start_listening()
 
 	assert(listener_watch == 0);
 
-	listener = std::make_unique<TCPListener>(configuration().port);
+	auto config = configuration();
+	listener = std::make_unique<TCPListener>(config.port, config.listen_address);
 	auto source_listener = g_unix_fd_source_new(listener->get_fd(), GIOCondition::G_IO_IN);
 	g_source_set_callback(source_listener, G_SOURCE_FUNC(&headset_connected), nullptr, nullptr);
 	listener_watch = g_source_attach(source_listener, nullptr);

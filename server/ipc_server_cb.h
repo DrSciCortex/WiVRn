@@ -20,6 +20,8 @@
 
 #include "server/ipc_server_interface.h"
 
+#include <functional>
+
 namespace wivrn
 {
 class ipc_server_cb : public ipc_server_callbacks
@@ -33,5 +35,8 @@ class ipc_server_cb : public ipc_server_callbacks
 public:
 	using base_t = void;
 	ipc_server_cb();
+
+	// Called once the IPC server accepts clients. The object must be passed as the callbacks' data pointer.
+	std::function<void()> on_ready;
 };
 } // namespace wivrn

@@ -25,11 +25,8 @@
 #include "wivrn_ipc.h"
 #include "wivrn_packets.h"
 #include <algorithm>
-#include <arpa/inet.h>
 #include <chrono>
-#include <poll.h>
 #include <regex>
-#include <sys/socket.h>
 #include <variant>
 
 using namespace std::chrono_literals;
@@ -73,7 +70,7 @@ void wivrn::wivrn_connection::init(std::stop_token stop_token, std::function<voi
 	socklen_t len = sizeof(server_address);
 	if (getsockname(control.get_fd(), (sockaddr *)&server_address, &len) < 0)
 	{
-		throw std::system_error(errno, std::system_category(), "Cannot get socket port");
+		throw wivrn::socket_error("Cannot get socket port");
 	}
 	int port = ntohs(((struct sockaddr_in6 *)&server_address)->sin6_port);
 
@@ -81,7 +78,7 @@ void wivrn::wivrn_connection::init(std::stop_token stop_token, std::function<voi
 	len = sizeof(client_address);
 	if (getpeername(control.get_fd(), (sockaddr *)&client_address, &len) < 0)
 	{
-		throw std::system_error(errno, std::system_category(), "Cannot get client address");
+		throw wivrn::socket_error("Cannot get client address");
 	}
 
 	if (configuration().tcp_only)
@@ -122,7 +119,7 @@ void wivrn::wivrn_connection::init(std::stop_token stop_token, std::function<voi
 			// Make sure tick() is called at least every 100ms
 			int r = ::poll(fds, std::size(fds), 100);
 			if (r < 0)
-				throw std::system_error(errno, std::system_category());
+				throw wivrn::socket_error();
 
 			if (allow_stream_socket and (fds[0].revents & (POLLHUP | POLLERR)))
 				throw std::runtime_error("Error on stream socket");
@@ -310,7 +307,7 @@ std::optional<wivrn::from_headset::packets> wivrn::wivrn_connection::poll_contro
 
 	int r = ::poll(&fds, 1, timeout);
 	if (r < 0)
-		throw std::system_error(errno, std::system_category());
+		throw wivrn::socket_error();
 
 	if (r > 0 && (fds.revents & POLLIN))
 	{

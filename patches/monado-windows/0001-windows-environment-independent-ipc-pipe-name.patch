@@ -1,0 +1,75 @@
+diff --git a/src/xrt/auxiliary/util/u_file.c b/src/xrt/auxiliary/util/u_file.c
+index 2806f9aab..8dbee7eee 100644
+--- a/src/xrt/auxiliary/util/u_file.c
++++ b/src/xrt/auxiliary/util/u_file.c
+@@ -247,6 +247,18 @@ u_file_get_path_in_runtime_dir(const char *suffix, char *out_path, size_t out_pa
+ 	return snprintf(out_path, out_path_size, "%s/%s", tmp, suffix);
+ }
+ 
++#ifdef XRT_OS_WINDOWS
++int
++u_file_get_windows_pipe_name(const char *suffix, char *out_path, size_t out_path_size)
++{
++	const char *name = getenv("XRT_IPC_PIPE_NAME");
++	if (name != NULL && name[0] != '\0') {
++		return snprintf(out_path, out_path_size, "%s", name);
++	}
++	return snprintf(out_path, out_path_size, "%s", suffix);
++}
++#endif
++
+ char *
+ u_file_read_content(FILE *file, size_t *out_file_size)
+ {
+diff --git a/src/xrt/auxiliary/util/u_file.h b/src/xrt/auxiliary/util/u_file.h
+index c4dbbb4a2..e316d3743 100644
+--- a/src/xrt/auxiliary/util/u_file.h
++++ b/src/xrt/auxiliary/util/u_file.h
+@@ -42,6 +42,17 @@ u_file_read_content_from_path(const char *path, size_t *out_file_size);
+ int
+ u_file_get_path_in_runtime_dir(const char *suffix, char *out_path, size_t out_path_size);
+ 
++#ifdef XRT_OS_WINDOWS
++/*!
++ * Name of the service named pipe, without the \\.\pipe\ prefix.
++ *
++ * Unlike the runtime directory it does not depend on per-process environment (XDG_RUNTIME_DIR, TEMP), so an
++ * application started from anywhere finds the service. XRT_IPC_PIPE_NAME overrides it, for side-by-side services.
++ */
++int
++u_file_get_windows_pipe_name(const char *suffix, char *out_path, size_t out_path_size);
++#endif
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/xrt/ipc/client/ipc_client_connection.c b/src/xrt/ipc/client/ipc_client_connection.c
+index e5cd39562..bc84c3e9c 100644
+--- a/src/xrt/ipc/client/ipc_client_connection.c
++++ b/src/xrt/ipc/client/ipc_client_connection.c
+@@ -182,8 +182,8 @@ ipc_client_socket_connect(struct ipc_connection *ipc_c)
+ 	char pipe_name[MAX_PATH + prefix_len];
+ 	snprintf(pipe_name, sizeof(pipe_name), "%s", pipe_prefix);
+ 
+-	if (u_file_get_path_in_runtime_dir(XRT_IPC_MSG_SOCK_FILENAME, pipe_name + prefix_len, MAX_PATH) == -1) {
+-		U_LOG_E("u_file_get_path_in_runtime_dir failed!");
++	if (u_file_get_windows_pipe_name(XRT_IPC_MSG_SOCK_FILENAME, pipe_name + prefix_len, MAX_PATH) == -1) {
++		U_LOG_E("u_file_get_windows_pipe_name failed!");
+ 		return false;
+ 	}
+ 
+diff --git a/src/xrt/ipc/server/ipc_server_mainloop_windows.cpp b/src/xrt/ipc/server/ipc_server_mainloop_windows.cpp
+index aa95e1e1e..979dea42f 100644
+--- a/src/xrt/ipc/server/ipc_server_mainloop_windows.cpp
++++ b/src/xrt/ipc/server/ipc_server_mainloop_windows.cpp
+@@ -262,8 +262,8 @@ ipc_server_mainloop_init(struct ipc_server_mainloop *ml, bool no_stdin)
+ 	char pipe_name[MAX_PATH + prefix_len];
+ 	snprintf(pipe_name, ARRAY_SIZE(pipe_name), pipe_prefix);
+ 
+-	if (u_file_get_path_in_runtime_dir(XRT_IPC_MSG_SOCK_FILENAME, pipe_name + prefix_len, MAX_PATH) == -1) {
+-		U_LOG_E("u_file_get_path_in_runtime_dir failed!");
++	if (u_file_get_windows_pipe_name(XRT_IPC_MSG_SOCK_FILENAME, pipe_name + prefix_len, MAX_PATH) == -1) {
++		U_LOG_E("u_file_get_windows_pipe_name failed!");
+ 		return -1;
+ 	}
+ 

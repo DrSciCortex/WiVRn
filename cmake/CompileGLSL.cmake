@@ -1,6 +1,11 @@
 set(_THIS_MODULE_BASE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
-find_program(HEXDUMP hexdump REQUIRED)
+if(WIN32)
+    find_program(HEXDUMP hexdump)
+else()
+    find_program(HEXDUMP hexdump REQUIRED)
+endif()
+find_program(SPIRV_OPT_EXECUTABLE spirv-opt REQUIRED)
 
 function(compile_glsl_aux shader_stage shader_name glsl_filename output target_env)
 
@@ -30,7 +35,7 @@ function(compile_glsl_aux shader_stage shader_name glsl_filename output target_e
     if (WIVRN_OPTIMIZE_SHADERS)
         add_custom_command(
             OUTPUT "${SPV_FILE}-opt"
-            COMMAND spirv-opt --target-env=${target_env} -O "${SPV_FILE}-nopt" -o "${SPV_FILE}-opt"
+            COMMAND "${SPIRV_OPT_EXECUTABLE}" --target-env=${target_env} -O "${SPV_FILE}-nopt" -o "${SPV_FILE}-opt"
             DEPENDS "${SPV_FILE}-nopt"
             VERBATIM
         )
@@ -38,13 +43,22 @@ function(compile_glsl_aux shader_stage shader_name glsl_filename output target_e
     else()
         set(_spv "${SPV_FILE}-nopt")
     endif()
-    set(_format "/4 \"0x%02X, \"")
-    add_custom_command(
-        OUTPUT "${SPV_FILE}"
-        COMMAND "${HEXDUMP}" -ve "${_format}" ${_spv} > "${SPV_FILE}"
-        DEPENDS "${_spv}"
-        VERBATIM
-    )
+    if(HEXDUMP)
+        set(_format "/4 \"0x%02X, \"")
+        add_custom_command(
+            OUTPUT "${SPV_FILE}"
+            COMMAND "${HEXDUMP}" -ve "${_format}" ${_spv} > "${SPV_FILE}"
+            DEPENDS "${_spv}"
+            VERBATIM
+        )
+    else()
+        add_custom_command(
+            OUTPUT "${SPV_FILE}"
+            COMMAND ${CMAKE_COMMAND} -DINPUT=${_spv} -DOUTPUT=${SPV_FILE} -P "${_THIS_MODULE_BASE_DIR}/SpvToHex.cmake"
+            DEPENDS "${_spv}" "${_THIS_MODULE_BASE_DIR}/SpvToHex.cmake"
+            VERBATIM
+        )
+    endif()
 
     get_source_file_property(deps "${output}" OBJECT_DEPENDS)
     if (deps)

@@ -21,6 +21,7 @@
 #include "wivrn_generic_tracker.h"
 #include "utils/method.h"
 #include "wivrn_session.h"
+#include "utils/strlcpy.h"
 
 #include "math/m_api.h"
 #include "math/m_eigen_interop.hpp"

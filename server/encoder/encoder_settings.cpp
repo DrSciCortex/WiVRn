@@ -223,6 +223,11 @@ public:
 		if (config.codec == video_codec::raw or config.name == encoder_raw)
 			return {encoder_raw, video_codec::raw};
 
+		// A headset that can only take raw frames (the wivrn-agent virtual headset on a local link) gets them
+		// unless the configuration forces something else
+		if (not config.codec and config.name.empty() and info.supported_codecs == std::vector{video_codec::raw})
+			return {encoder_raw, video_codec::raw};
+
 #if WIVRN_USE_NVENC
 		if ((nvidia and config.name.empty()) or config.name == encoder_nvenc)
 		{

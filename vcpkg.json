@@ -1,0 +1,23 @@
+{
+  "$comment": "Windows build dependencies for the WiVRn server, the wivrn-agent virtual headset and the shader tools. Linux builds keep using system packages.",
+  "name": "wivrn",
+  "version-string": "26.9",
+  "dependencies": [
+    "boost-locale",
+    "boost-url",
+    "boost-iostreams",
+    "boost-pfr",
+    "openssl",
+    "eigen3",
+    "nlohmann-json",
+    "cli11",
+    "vulkan-headers",
+    "vulkan-loader",
+    "pthreads",
+    "wil",
+    { "name": "glslang", "features": [ "tools" ] },
+    { "name": "spirv-tools", "features": [ "tools" ] },
+    "x264",
+    { "name": "ffmpeg", "default-features": false, "features": [ "avcodec", "swscale", "swresample" ] }
+  ]
+}
