@@ -44,6 +44,9 @@
 #include "video_encoder_vulkan_h265.h"
 #endif
 #include "video_encoder_raw.h"
+#ifdef _WIN32
+#include "video_encoder_amf.h"
+#endif
 
 namespace wivrn
 {
@@ -109,6 +112,10 @@ std::unique_ptr<video_encoder> video_encoder::create(
 {
 	using namespace std::string_literals;
 	std::unique_ptr<video_encoder> res;
+#ifdef _WIN32
+	if (settings.encoder_name == "amf")
+		res = std::make_unique<video_encoder_amf>(wivrn_vk, settings, stream_idx);
+#endif
 	if (settings.encoder_name == encoder_vulkan)
 	{
 #if WIVRN_USE_VULKAN_ENCODE

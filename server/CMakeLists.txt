@@ -138,6 +138,10 @@ if (WIVRN_BUILD_SERVER)
 			utils/gpu_timestamp_pool.cpp
 		)
 	if(WIN32)
+		find_path(AMF_INCLUDE_DIR AMF/core/Factory.h REQUIRED)
+		target_include_directories(wivrn-server SYSTEM PRIVATE ${AMF_INCLUDE_DIR})
+		target_sources(wivrn-server PRIVATE encoder/video_encoder_amf.cpp)
+		target_link_libraries(wivrn-server PRIVATE dxgi d3d11)
 		# Windows replacements for fork(), glib, avahi, logind, uinput and pipewire
 		target_sources(wivrn-server PRIVATE
 			win32/main_win32.cpp

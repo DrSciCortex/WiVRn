@@ -55,6 +55,15 @@ errors after the session exits. Closing the dashboard stops the server it launch
 For a portable Quest test bundle, place `quest-lan.json` beside the dashboard.
 If `hello_xr.exe` is also present, the dashboard launches it with D3D11 on connection.
 
+The **Video encoder** list shows the H.264, HEVC and AV1 encoders that produce a
+test frame on each AMD GPU. **Automatic** follows the connected headset's codec
+preference order among the available hardware encoders. A manual choice must
+also be supported by the headset. The dashboard remembers the choice for future
+sessions. **Server configuration** uses the JSON settings, and **CPU · H.264 (x264)**
+selects software encoding. The AMD backend uses 8-bit NV12 and stages frames
+through system memory before submitting them to the driver's AMF hardware encoder.
+Run `wivrn-server.exe --list-amf-encoders` to inspect the probe output.
+
 The server and its OpenXR runtime are in `build-win/server`. For a Quest on Wi-Fi,
 set `listen-address` in `%APPDATA%\wivrn\config.json` to the PC's LAN IP address.
 Start `build-win/server/wivrn-server.exe --pairing`, connect to that address in

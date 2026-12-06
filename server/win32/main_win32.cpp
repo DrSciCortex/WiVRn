@@ -34,6 +34,7 @@
 #include "audio/audio_wasapi.h"
 #include "driver/configuration.h"
 #include "driver/wivrn_connection.h"
+#include "encoder/video_encoder_amf.h"
 #include "exit_codes.h"
 #include "ipc_server_cb.h"
 #include "protocol_version.h"
@@ -671,6 +672,7 @@ int main(int argc, char * argv[])
 	std::vector<std::string> command;
 	app.add_option("-f", config_file, "configuration file")->option_text("FILE")->check(CLI::ExistingFile);
 	auto version_flag = app.add_flag("--version")->description("print version and exit");
+	auto list_encoders = app.add_flag("--list-amf-encoders")->description("probe AMD hardware codecs with a test encode on each adapter");
 	auto no_encrypt = app.add_flag("--no-encrypt")->description("disable encryption (only for trusted local connections)");
 	auto pairing = app.add_flag("--pairing")->description("accept a new headset (pairing), even if headsets are already known");
 	app.add_option("--pin", pin, "pairing PIN to use instead of a random one (6 digits)");
@@ -685,6 +687,14 @@ int main(int argc, char * argv[])
 	app.add_option("command", command, "same as --application, with its own arguments: wivrn-server [options] -- app.exe args...");
 
 	CLI11_PARSE(app, argc, argv);
+
+	if (*list_encoders)
+	{
+		for (const auto & adapter : probe_amf_encoders())
+			for (auto codec : adapter.codecs)
+				std::cout << "AMD-AMF\t" << adapter.id << '\t' << adapter.name << '\t' << magic_enum::enum_name(codec) << '\n';
+		return 0;
+	}
 
 	if (*version_flag)
 	{

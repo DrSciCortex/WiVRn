@@ -23,6 +23,9 @@
 #include "util/u_logging.h"
 #include "utils/wivrn_vk_bundle.h"
 #include "video_encoder.h"
+#ifdef _WIN32
+#include "video_encoder_amf.h"
+#endif
 #include "wivrn_packets.h"
 
 #include <magic_enum.hpp>
@@ -227,7 +230,7 @@ public:
 		if (config.codec == video_codec::raw or config.name == encoder_raw)
 			return {encoder_raw, video_codec::raw};
 
-		if (not config.codec and config.name.empty() and info.supported_codecs.size() == 1 and info.supported_codecs.front().codec == video_codec::raw)
+		if (not config.codec and (config.name.empty() or config.name == "amf") and info.supported_codecs.size() == 1 and info.supported_codecs.front().codec == video_codec::raw)
 			return {encoder_raw, video_codec::raw};
 
 		std::vector<video_codec> codecs;
@@ -256,6 +259,20 @@ public:
 		}
 #endif
 
+#ifdef _WIN32
+		if (config.name == "amf")
+		{
+			for (auto codec : codecs)
+			{
+				if (not std::ranges::contains(info.supported_codecs, codec, &video_codec_capability::codec))
+					throw std::runtime_error(std::format("Headset does not advertise {}. Select Automatic or another codec.", magic_enum::enum_name(codec)));
+				for (const auto & adapter : probe_amf_encoders())
+					if ((!config.device || *config.device == adapter.id) && std::ranges::contains(adapter.codecs, codec))
+						return {"amf", codec};
+			}
+			throw std::runtime_error("No compatible AMD hardware encoder for this headset and adapter");
+		}
+#endif
 #if WIVRN_USE_NVENC
 		if ((nvidia and config.name.empty()) or config.name == encoder_nvenc)
 		{
@@ -297,6 +314,35 @@ static uint16_t align(uint16_t value, uint16_t alignment)
 std::array<encoder_settings, 3> get_encoder_settings(wivrn::vk_bundle & bundle, wivrn_session & session)
 {
 	configuration config;
+#ifdef _WIN32
+	if (const char * value = std::getenv("WIVRN_DASHBOARD_ENCODER"))
+	{
+		std::string choice = value;
+		configuration::encoder encoder;
+		if (choice == "x264")
+		{
+			encoder.name = encoder_x264;
+			encoder.codec = h264;
+		}
+		else
+		{
+			auto slash = choice.find('/');
+			if (slash == std::string::npos)
+				throw std::runtime_error("Invalid dashboard encoder selection");
+			encoder.name = "amf";
+			encoder.device = choice.substr(0, slash);
+			auto codec = choice.substr(slash + 1);
+			if (codec != "auto")
+			{
+				encoder.codec = magic_enum::enum_cast<video_codec>(codec);
+				if (!encoder.codec || *encoder.codec == raw)
+					throw std::runtime_error("Invalid AMD codec selection");
+			}
+		}
+		config.encoders.fill(encoder);
+		config.bit_depth = 8;
+	}
+#endif
 
 	std::array<wivrn::encoder_settings, 3> res;
 	const auto & info = session.get_info();
@@ -333,6 +379,8 @@ std::array<encoder_settings, 3> get_encoder_settings(wivrn::vk_bundle & bundle, 
 		throw std::runtime_error("invalid bit-depth setting. supported values: 8, 10");
 
 	const bool all_encoders_10bit = std::ranges::all_of(res, [&](const encoder_settings & encoder) {
+		if (encoder.encoder_name == "amf")
+			return false;
 		auto it = std::ranges::find(info.supported_codecs, encoder.codec, &video_codec_capability::codec);
 		return it != info.supported_codecs.end() and it->supports_10bit;
 	});

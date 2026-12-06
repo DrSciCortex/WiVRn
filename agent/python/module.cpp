@@ -137,8 +137,7 @@ NB_MODULE(wivrn_agent, m)
 			                config.name = name;
 		                config.key_file = key_file;
 		                config.pin = pin;
-		                config.codecs = codec == "h264" ? std::vector{wivrn::h264} : codec == "h265" ? std::vector{wivrn::h265}
-		                                                                                              : std::vector{wivrn::raw};
+		                config.codecs = {magic_enum::enum_cast<wivrn::video_codec>(codec).value_or(wivrn::raw)};
 		                config.eye_width = eye_width;
 		                config.eye_height = eye_height;
 		                config.stream_width = stream_width;

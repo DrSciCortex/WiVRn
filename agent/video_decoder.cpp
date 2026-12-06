@@ -68,10 +68,13 @@ public:
 			case h265:
 				id = AV_CODEC_ID_HEVC;
 				break;
+			case av1:
+				id = AV_CODEC_ID_AV1;
+				break;
 			default:
 				throw std::runtime_error("codec not supported by the agent decoder");
 		}
-		const AVCodec * decoder = avcodec_find_decoder(id);
+		const AVCodec * decoder = codec == av1 ? avcodec_find_decoder_by_name("libdav1d") : avcodec_find_decoder(id);
 		if (not decoder)
 			throw std::runtime_error("FFmpeg decoder not available");
 		ctx = avcodec_alloc_context3(decoder);
@@ -133,6 +136,8 @@ std::unique_ptr<video_decoder> video_decoder::create(video_codec codec)
 std::vector<video_codec> video_decoder::supported_codecs()
 {
 #if WIVRN_AGENT_HAVE_FFMPEG
+	if (avcodec_find_decoder_by_name("libdav1d"))
+		return {h264, h265, av1, raw};
 	return {h264, h265, raw};
 #else
 	return {raw};
