@@ -878,6 +878,10 @@ xrt_result_t wivrn_controller::update_inputs()
 {
 	std::lock_guard _{mutex};
 	inputs_array = inputs_staging;
+#ifdef WIVRN_FEATURE_CYBERFINGER
+	if (cyberfinger)
+		cyberfinger->UpdateInputs(inputs_array.data(), inputs_array.size());
+#endif
 	return XRT_SUCCESS;
 }
 
@@ -968,6 +972,10 @@ xrt_result_t wivrn_controller::get_tracked_pose(xrt_input_name name, int64_t at_
 			U_LOG_XDEV_UNSUPPORTED_INPUT(this, u_log_get_global_level(), name);
 			return XRT_ERROR_INPUT_UNSUPPORTED;
 	}
+#ifdef WIVRN_FEATURE_CYBERFINGER
+	if (cyberfinger)
+		cyberfinger->AdjustPose(name, target_ns, *res, [&] { return std::get<1>(grip.get_pose_at(target_ns)); });
+#endif
 	cnx->add_tracking_request(device, at_timestamp_ns, production_timestamp, now);
 	return XRT_SUCCESS;
 }
@@ -984,6 +992,10 @@ xrt_result_t wivrn_controller::get_hand_tracking(xrt_input_name name, int64_t de
 			*out_timestamp_ns = desired_timestamp_ns;
 			XrTime production_timestamp;
 			std::tie(production_timestamp, *out_value) = joints.get_at(desired_timestamp_ns);
+#ifdef WIVRN_FEATURE_CYBERFINGER
+			if (cyberfinger)
+				cyberfinger->AdjustJoints(desired_timestamp_ns, *out_value, [&] { return std::get<1>(grip.get_pose_at(desired_timestamp_ns)); });
+#endif
 			cnx->add_tracking_request((name == XRT_INPUT_HT_CONFORMING_LEFT or name == XRT_INPUT_HT_UNOBSTRUCTED_LEFT) ? device_id::LEFT_HAND : device_id::RIGHT_HAND, desired_timestamp_ns, production_timestamp);
 			return XRT_SUCCESS;
 		}
@@ -1040,6 +1052,21 @@ void wivrn_controller::update_battery(const from_headset::battery & new_battery)
 }
 void wivrn_controller::update_tracking(const from_headset::tracking & tracking, const clock_offset & offset)
 {
+#ifdef WIVRN_FEATURE_CYBERFINGER
+	if (cyberfinger)
+	{
+		// A hand again, not a controller: the headset tracks its aim, pinch and poke poses,
+		// which for a controller are derived from the grip
+		if (cyberfinger->TakeActivation())
+		{
+			for (auto list: {&aim, &pinch_ext, &poke_ext})
+				list->set_derived(list, XRT_POSE_IDENTITY);
+			if (cnx->get_info().palm_pose)
+				palm.set_derived(&palm, XRT_POSE_IDENTITY);
+		}
+		cyberfinger->OnTracking(tracking, offset);
+	}
+#endif
 	aim.update_tracking(tracking, offset);
 	grip.update_tracking(tracking, offset);
 	palm.update_tracking(tracking, offset);
@@ -1051,10 +1078,18 @@ void wivrn_controller::update_hand_tracking(const from_headset::hand_tracking & 
 {
 	joints_unobstructed.update_tracking(tracking, offset);
 	joints_conforming.update_tracking(tracking, offset);
+#ifdef WIVRN_FEATURE_CYBERFINGER
+	if (cyberfinger and (tracking.hand == from_headset::hand_tracking::left or tracking.hand == from_headset::hand_tracking::right))
+		cyberfinger->OnHandTracking(tracking, offset);
+#endif
 }
 
 xrt_result_t wivrn_controller::set_output(xrt_output_name name, const xrt_output_value * value)
 {
+#ifdef WIVRN_FEATURE_CYBERFINGER
+	if (cyberfinger and cyberfinger->Haptic(*value))
+		return XRT_SUCCESS;
+#endif
 	device_id id;
 	const bool left = device_type == XRT_DEVICE_TYPE_LEFT_HAND_CONTROLLER;
 	switch (name)

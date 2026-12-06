@@ -25,7 +25,6 @@
 
 #include <atomic>
 #include <optional>
-#include <poll.h>
 #include <stdexcept>
 #include <stop_token>
 #include <system_error>
@@ -136,7 +135,7 @@ public:
 
 		int r = ::poll(fds, std::size(fds), timeout);
 		if (r < 0)
-			throw std::system_error(errno, std::system_category());
+			throw wivrn::socket_error();
 
 		if (fds[0].revents & (POLLHUP | POLLERR))
 			throw std::runtime_error("Error on stream socket");

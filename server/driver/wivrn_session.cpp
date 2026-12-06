@@ -21,6 +21,7 @@
 #include "wivrn_session.h"
 
 #include "accept_connection.h"
+#include "utils/strlcpy.h"
 #include "application.h"
 #include "configuration.h"
 #include "driver/app_pacer.h"
@@ -133,6 +134,11 @@ wivrn::wivrn_session::wivrn_session(std::unique_ptr<wivrn_connection> connection
 	        static_roles.hand_tracking.unobstructed.right =
 	                static_xdevs[right_controller_index] = &right_controller;
 	static_xdevs[right_hand_interaction_index = static_xdev_count++] = &right_hand_interaction;
+
+#ifdef WIVRN_FEATURE_CYBERFINGER
+	left_controller.set_cyberfinger(&cyberfinger.GetHand(0));
+	right_controller.set_cyberfinger(&cyberfinger.GetHand(1));
+#endif
 
 	// Expose a gamepad forwarded from the headset as a native OpenXR device (/user/gamepad).
 	// Always present; inactive until the headset reports a connected gamepad.
@@ -593,8 +599,29 @@ void wivrn_session::operator()(const from_headset::tracking & tracking)
 			uinput_handler->destroy_gamepad();
 	}
 
-	auto left = (roles.left == -1 || roles.left == left_controller_index || roles.left == left_hand_interaction_index) ? get_name(tracking.interaction_profiles[0]) : XRT_DEVICE_INVALID;
-	auto right = (roles.right == -1 || roles.right == right_controller_index || roles.right == right_hand_interaction_index) ? get_name(tracking.interaction_profiles[1]) : XRT_DEVICE_INVALID;
+	auto hand_profile = [&](int hand, int role, int controller, int hand_interaction) {
+		if (role != -1 and role != controller and role != hand_interaction)
+			return XRT_DEVICE_INVALID;
+		auto profile = get_name(tracking.interaction_profiles[hand]);
+#ifdef WIVRN_FEATURE_CYBERFINGER
+		profile = cyberfinger.Profile(hand, profile);
+#endif
+		return profile;
+	};
+	auto left = hand_profile(0, roles.left, left_controller_index, left_hand_interaction_index);
+	auto right = hand_profile(1, roles.right, right_controller_index, right_hand_interaction_index);
+#ifdef WIVRN_FEATURE_CYBERFINGER
+	// The headset sends what applications ask for. With none asking for a hand the CyberFinger holds,
+	// ask here: the driver calibrates its IMU fusion on the hand, and its bridge shows it
+	for (int hand = 0; hand < 2; ++hand)
+	{
+		if (not cyberfinger.KeepTracking(hand))
+			continue;
+		const XrTime now = os_monotonic_get_ns();
+		add_tracking_request(hand ? device_id::RIGHT_GRIP : device_id::LEFT_GRIP, now + 20'000'000, 0, now);
+		add_tracking_request(hand ? device_id::RIGHT_HAND : device_id::LEFT_HAND, now + 20'000'000, 0, now);
+	}
+#endif
 	if (left != roles.left_profile or right != roles.right_profile)
 	{
 		U_LOG_I("Updating interaction profiles: from \n"

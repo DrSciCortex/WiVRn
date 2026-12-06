@@ -227,6 +227,9 @@ public:
 		if (config.codec == video_codec::raw or config.name == encoder_raw)
 			return {encoder_raw, video_codec::raw};
 
+		if (not config.codec and config.name.empty() and info.supported_codecs.size() == 1 and info.supported_codecs.front().codec == video_codec::raw)
+			return {encoder_raw, video_codec::raw};
+
 		std::vector<video_codec> codecs;
 		if (config.codec)
 		{

@@ -21,19 +21,65 @@
 
 #include "crypto.h"
 #include <algorithm>
-#include <arpa/inet.h>
 #include <cassert>
 #include <memory>
-#include <netdb.h>
-#include <netinet/ip.h>
-#include <netinet/tcp.h>
 #include <string.h>
 #include <string>
-#include <sys/socket.h>
-#include <sys/types.h>
-#include <sys/uio.h>
 #include <system_error>
-#include <unistd.h>
+#include <utility>
+
+#ifdef _WIN32
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <thread>
+
+namespace
+{
+// True if the receive that just failed only would have blocked: the Windows shim reports this for a receive with
+// nothing pending, and for an ICMP error it drops; neither is a failure of the connection
+bool would_block()
+{
+	return WSAGetLastError() == WSAEWOULDBLOCK;
+}
+
+// True if the UDP send that just failed found the system's buffers full (WSAENOBUFS) or would have blocked: its
+// datagrams are lost, as UDP allows, and the connection is fine
+bool send_buffers_full()
+{
+	int err = WSAGetLastError();
+	return err == WSAENOBUFS or err == WSAEWOULDBLOCK;
+}
+
+// Datagrams dropped that way are counted, and said on stderr at most once a second, so that a lasting condition
+// doesn't go unseen (a stream that stops this way stops the session's frames)
+void note_dropped(size_t n)
+{
+	static std::atomic<unsigned long long> dropped{0};
+	static std::atomic<long long> last_line_ms{0};
+	unsigned long long total = dropped += n;
+	long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
+	                        std::chrono::steady_clock::now().time_since_epoch())
+	                        .count();
+	long long last = last_line_ms.load();
+	if (now - last >= 1000 and last_line_ms.compare_exchange_strong(last, now))
+		std::fprintf(stderr, "UDP send: the system's buffers are full; %llu datagram(s) dropped so far\n", total);
+}
+
+// A UDP receive that finds the system's buffers full (WSAENOBUFS): what was to come may be lost, as UDP allows, not the
+// connection, unless it lasts 5 s in this thread (wivrn::full_buffers: then a failure, as before, so that a lasting
+// condition still pauses the session rather than leave it deaf). Seen in practice as a
+// "Session paused" after a UDP receive, on a PC short of memory
+thread_local wivrn::full_buffers receive_full{"UDP receive"};
+
+// A TCP send or receive that finds them full is tried again: a send after a millisecond or so, with the same data (a
+// blocking WSASend that fails most likely sent nothing; were it otherwise, the resent bytes would put the stream out of
+// step, and the session would end, as it did before), a receive at the next one, until it has lasted 5 s. Seen in
+// practice on the session's poll and on TCP sends
+thread_local wivrn::full_buffers tcp_send_full{"TCP send"};
+thread_local wivrn::full_buffers tcp_receive_full{"TCP receive"};
+} // namespace
+#endif
 
 thread_local crypto::encrypt_context wivrn::UDP::encrypter{EVP_aes_128_ctr()};
 std::atomic<uint64_t> wivrn::UDP::iv_counter;
@@ -63,15 +109,23 @@ wivrn::fd_base & wivrn::fd_base::operator=(wivrn::fd_base && other)
 wivrn::fd_base::~fd_base()
 {
 	if (fd >= 0)
-		::close(fd);
+		wivrn::close_socket(fd);
 }
 
 wivrn::UDP::UDP()
 {
-	fd = socket(AF_INET6, SOCK_DGRAM, 0);
+	init_sockets();
+	fd = (int)socket(AF_INET6, SOCK_DGRAM, 0);
 	if (fd < 0)
-		throw std::system_error{errno, std::generic_category()};
+		throw wivrn::socket_error();
 	fcntl(fd, F_SETFD, FD_CLOEXEC);
+	set_dual_stack(fd);
+#ifdef _WIN32
+	// Without this, an ICMP "port unreachable" for any earlier datagram fails the next receive with WSAECONNRESET
+	BOOL report_connreset = FALSE;
+	DWORD bytes_returned = 0;
+	WSAIoctl(fd, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &report_connreset, sizeof(report_connreset), nullptr, 0, &bytes_returned, nullptr, nullptr);
+#endif
 }
 
 wivrn::UDP::UDP(int fd)
@@ -82,19 +136,19 @@ wivrn::UDP::UDP(int fd)
 void wivrn::UDP::bind(sockaddr_in6 address)
 {
 	if (::bind(fd, (sockaddr *)&address, sizeof(address)) < 0)
-		throw std::system_error{errno, std::generic_category()};
+		throw wivrn::socket_error();
 }
 
 void wivrn::UDP::connect(sockaddr_in6 sa)
 {
 	if (::connect(fd, (sockaddr *)&sa, sizeof(sa)) < 0)
-		throw std::system_error{errno, std::generic_category()};
+		throw wivrn::socket_error();
 }
 
 void wivrn::UDP::connect(sockaddr_in sa)
 {
 	if (::connect(fd, (sockaddr *)&sa, sizeof(sa)) < 0)
-		throw std::system_error{errno, std::generic_category()};
+		throw wivrn::socket_error();
 }
 
 void wivrn::UDP::subscribe_multicast(in6_addr address)
@@ -104,10 +158,10 @@ void wivrn::UDP::subscribe_multicast(in6_addr address)
 	ipv6_mreq subscribe{};
 	subscribe.ipv6mr_multiaddr = address;
 
-	if (setsockopt(fd, IPPROTO_IPV6, IPV6_ADD_MEMBERSHIP, &subscribe, sizeof(subscribe)) < 0)
+	if (setsockopt(fd, IPPROTO_IPV6, IPV6_ADD_MEMBERSHIP, (const char *)&subscribe, sizeof(subscribe)) < 0)
 	{
-		::close(fd);
-		throw std::system_error{errno, std::generic_category()};
+		wivrn::close_socket(fd);
+		throw wivrn::socket_error();
 	}
 }
 
@@ -118,39 +172,42 @@ void wivrn::UDP::unsubscribe_multicast(in6_addr address)
 	ipv6_mreq subscribe{};
 	subscribe.ipv6mr_multiaddr = address;
 
-	if (setsockopt(fd, IPPROTO_IPV6, IPV6_DROP_MEMBERSHIP, &subscribe, sizeof(subscribe)) < 0)
+	if (setsockopt(fd, IPPROTO_IPV6, IPV6_DROP_MEMBERSHIP, (const char *)&subscribe, sizeof(subscribe)) < 0)
 	{
-		::close(fd);
-		throw std::system_error{errno, std::generic_category()};
+		wivrn::close_socket(fd);
+		throw wivrn::socket_error();
 	}
 }
 
 void wivrn::UDP::set_receive_buffer_size(int size)
 {
-	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
+	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (const char *)&size, sizeof(size));
 }
 
 void wivrn::UDP::set_send_buffer_size(int size)
 {
-	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, (const char *)&size, sizeof(size));
 }
 
 void wivrn::UDP::set_tos(int tos)
 {
-	int err = setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+	int err = setsockopt(fd, IPPROTO_IP, IP_TOS, (const char *)&tos, sizeof(tos));
+#ifndef _WIN32
+	// Windows ignores or rejects IP_TOS (QoS goes through qWAVE): best effort only
 	if (err == -1)
 	{
-		throw std::system_error{errno, std::generic_category()};
+		throw wivrn::socket_error();
 	}
+#endif
 }
 
 void wivrn::TCP::init()
 {
 	int nodelay = 1;
-	if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay)) < 0)
+	if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay)) < 0)
 	{
-		::close(fd);
-		throw std::system_error{errno, std::generic_category()};
+		wivrn::close_socket(fd);
+		throw wivrn::socket_error();
 	}
 
 	mutex = std::make_unique<std::mutex>();
@@ -165,15 +222,17 @@ wivrn::TCP::TCP(int fd)
 
 wivrn::TCP::TCP(sockaddr_in6 sa)
 {
-	fd = socket(AF_INET6, SOCK_STREAM, 0);
+	init_sockets();
+	fd = (int)socket(AF_INET6, SOCK_STREAM, 0);
 	if (fd < 0)
-		throw std::system_error{errno, std::generic_category()};
+		throw wivrn::socket_error();
 	fcntl(fd, F_SETFD, FD_CLOEXEC);
+	set_dual_stack(fd);
 
 	if (connect(fd, (sockaddr *)&sa, sizeof(sa)) < 0)
 	{
-		::close(fd);
-		throw std::system_error{errno, std::generic_category()};
+		wivrn::close_socket(fd);
+		throw wivrn::socket_error();
 	}
 
 	init();
@@ -181,52 +240,88 @@ wivrn::TCP::TCP(sockaddr_in6 sa)
 
 wivrn::TCP::TCP(sockaddr_in sa)
 {
-	fd = socket(AF_INET, SOCK_STREAM, 0);
+	init_sockets();
+	fd = (int)socket(AF_INET, SOCK_STREAM, 0);
 	if (fd < 0)
-		throw std::system_error{errno, std::generic_category()};
+		throw wivrn::socket_error();
 	fcntl(fd, F_SETFD, FD_CLOEXEC);
 
 	if (connect(fd, (sockaddr *)&sa, sizeof(sa)) < 0)
 	{
-		::close(fd);
-		throw std::system_error{errno, std::generic_category()};
+		wivrn::close_socket(fd);
+		throw wivrn::socket_error();
 	}
 
 	init();
 }
 
-wivrn::TCPListener::TCPListener(int port)
+wivrn::TCPListener::TCPListener(int port) :
+        TCPListener(port, "")
 {
-	fd = socket(AF_INET6, SOCK_STREAM, 0);
+}
+
+static in6_addr parse_listen_address(const std::string & address)
+{
+	if (address.empty() or address == "::" or address == "*")
+		return in6addr_any;
+
+	in6_addr addr6{};
+	if (inet_pton(AF_INET6, address.c_str(), &addr6) == 1)
+		return addr6;
+
+	// IPv4 literal: use its IPv4-mapped form on the dual-stack socket
+	in_addr addr4{};
+	if (inet_pton(AF_INET, address.c_str(), &addr4) == 1)
+	{
+		std::string mapped = "::ffff:" + address;
+		if (inet_pton(AF_INET6, mapped.c_str(), &addr6) == 1)
+			return addr6;
+	}
+
+	throw std::invalid_argument("Invalid listen address: " + address);
+}
+
+wivrn::TCPListener::TCPListener(int port, const std::string & address)
+{
+	init_sockets();
+	fd = (int)socket(AF_INET6, SOCK_STREAM, 0);
 
 	if (fd < 0)
 	{
-		throw std::system_error{errno, std::generic_category()};
+		throw wivrn::socket_error();
 	}
+	fcntl(fd, F_SETFD, FD_CLOEXEC);
+	set_dual_stack(fd);
 
+#ifdef _WIN32
+	// On Windows SO_REUSEADDR lets another process steal a bound port; ask for exclusive use instead
+	int exclusive = 1;
+	if (setsockopt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&exclusive, sizeof(exclusive)) < 0)
+#else
 	int reuse_addr = 1;
-	if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse_addr, sizeof(reuse_addr)) < 0)
+	if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&reuse_addr, sizeof(reuse_addr)) < 0)
+#endif
 	{
-		::close(fd);
-		throw std::system_error{errno, std::generic_category()};
+		wivrn::close_socket(fd);
+		throw wivrn::socket_error();
 	}
 
 	sockaddr_in6 addr{};
 	addr.sin6_family = AF_INET6;
 	addr.sin6_port = htons(port);
-	addr.sin6_addr = in6addr_any;
+	addr.sin6_addr = parse_listen_address(address);
 
 	if (bind(fd, (sockaddr *)&addr, sizeof(addr)) < 0)
 	{
-		::close(fd);
-		throw std::system_error{errno, std::generic_category()};
+		wivrn::close_socket(fd);
+		throw wivrn::socket_error();
 	}
 
 	int backlog = 1;
 	if (listen(fd, backlog) < 0)
 	{
-		::close(fd);
-		throw std::system_error{errno, std::generic_category()};
+		wivrn::close_socket(fd);
+		throw wivrn::socket_error();
 	}
 }
 
@@ -235,14 +330,21 @@ std::pair<wivrn::deserialization_packet, sockaddr_in6> wivrn::UDP::receive_from_
 	sockaddr_in6 addr;
 	socklen_t addrlen = sizeof(addr);
 
+#ifdef _WIN32
+	// No MSG_TRUNC peek on Windows: receive into a buffer large enough for any datagram
+	const size_t peeked = 65536;
+	auto buffer = std::make_shared_for_overwrite<uint8_t[]>(peeked);
+	ssize_t received = recvfrom(fd, (char *)buffer.get(), (int)peeked, 0, (sockaddr *)&addr, &addrlen);
+#else
 	ssize_t peeked = recvfrom(fd, nullptr, 0, MSG_PEEK | MSG_TRUNC, (sockaddr *)&addr, &addrlen);
 	if (peeked < 0)
-		throw std::system_error{errno, std::generic_category()};
+		throw wivrn::socket_error();
 
 	auto buffer = std::make_shared_for_overwrite<uint8_t[]>(peeked);
 	ssize_t received = recvfrom(fd, buffer.get(), peeked, 0, (sockaddr *)&addr, &addrlen);
+#endif
 	if (received < 0)
-		throw std::system_error{errno, std::generic_category()};
+		throw wivrn::socket_error();
 
 	std::span message{buffer.get(), (size_t)received};
 
@@ -310,9 +412,22 @@ wivrn::deserialization_packet wivrn::UDP::receive_raw()
 	int received = recvmmsg(fd, mmsgs.data(), num_messages, MSG_DONTWAIT, nullptr);
 
 	if (received < 0)
-		throw std::system_error{errno, std::generic_category()};
+	{
+#ifdef _WIN32
+		// Nothing to receive after all (or an ICMP error the shim dropped): no packet, not a failure
+		if (would_block())
+			return {};
+		// The system's buffers full: what was to come may be lost, not the connection, unless it lasts 5 s
+		if (wivrn::buffers_full() and not receive_full.too_long())
+			return {};
+#endif
+		throw wivrn::socket_error("UDP receive");
+	}
 	if (received == 0)
 		throw socket_shutdown();
+#ifdef _WIN32
+	receive_full.cleared(); // one got through: not a lasting condition
+#endif
 
 	messages.reserve(received);
 
@@ -343,7 +458,7 @@ wivrn::deserialization_packet wivrn::UDP::receive_raw()
 		messages.push_back(message);
 	}
 
-	__builtin_unreachable();
+	std::unreachable();
 }
 
 size_t wivrn::UDP::send_raw(serialization_packet && packet)
@@ -362,18 +477,26 @@ size_t wivrn::UDP::send_raw(serialization_packet && packet)
 		memcpy(full_iv.data(), &counter, sizeof(uint64_t)); // TODO: endianness?
 		memcpy(full_iv.data() + sizeof(uint64_t), send_iv_header.data(), send_iv_header.size());
 
-		iovecs.emplace_back(&counter, sizeof(uint64_t));
+		iovecs.push_back(iovec{&counter, sizeof(uint64_t)});
 
 		encrypter.set_key_and_iv(key, full_iv);
 		encrypter.encrypt_in_place(data);
 	}
 
 	for (const auto & span: data)
-		iovecs.emplace_back(span.data(), span.size());
+		iovecs.push_back(iovec{span.data(), span.size()});
 
 	if (ssize_t sent = ::writev(fd, iovecs.data(), iovecs.size()); sent >= 0)
 		return sent;
-	throw std::system_error{errno, std::generic_category()};
+#ifdef _WIN32
+	// The system's buffers full: this datagram is lost, as UDP allows, not the connection
+	if (send_buffers_full())
+	{
+		note_dropped(1);
+		return 0;
+	}
+#endif
+	throw wivrn::socket_error("UDP send");
 }
 
 size_t wivrn::UDP::send_many_raw(std::span<serialization_packet> packets)
@@ -404,7 +527,7 @@ size_t wivrn::UDP::send_many_raw(std::span<serialization_packet> packets)
 			memcpy(full_iv.data(), &iv_counters.back(), sizeof(uint64_t)); // TODO: endianness?
 			memcpy(full_iv.data() + sizeof(uint64_t), send_iv_header.data(), send_iv_header.size());
 
-			iovecs.emplace_back(&iv_counters.back(), sizeof(uint64_t));
+			iovecs.push_back(iovec{&iv_counters.back(), sizeof(uint64_t)});
 
 			encrypter.set_key_and_iv(key, full_iv);
 			encrypter.encrypt_in_place(data);
@@ -412,7 +535,7 @@ size_t wivrn::UDP::send_many_raw(std::span<serialization_packet> packets)
 
 		for (const auto & span: data)
 		{
-			iovecs.emplace_back(span.data(), span.size_bytes());
+			iovecs.push_back(iovec{span.data(), span.size_bytes()});
 			sent += span.size();
 		}
 
@@ -430,7 +553,17 @@ size_t wivrn::UDP::send_many_raw(std::span<serialization_packet> packets)
 
 	// sendmmsg may not send all messages, just consider them as lost for UDP
 	if (sendmmsg(fd, mmsgs.data(), mmsgs.size(), 0) < 0)
-		throw std::system_error{errno, std::generic_category()};
+	{
+#ifdef _WIN32
+		// so are all of them when the system's buffers are full
+		if (send_buffers_full())
+		{
+			note_dropped(packets.size());
+			return 0;
+		}
+#endif
+		throw wivrn::socket_error("UDP send");
+	}
 	return sent;
 }
 
@@ -465,17 +598,27 @@ wivrn::deserialization_packet wivrn::TCP::receive_raw()
 
 	if (capacity_left > 0)
 	{
-		ssize_t received_size = recv(fd, &*data.end(), capacity_left, MSG_DONTWAIT);
+		ssize_t received_size = recv_nonblocking(fd, data.data() + data.size(), capacity_left);
 
+#ifdef _WIN32
+		// Nothing new yet, not a failure: only what is already buffered, as receive_pending parses it
+		if (received_size < 0 and would_block())
+			return receive_pending();
+		// The system's buffers full: nothing was taken; the same, until it has lasted 5 s (the loop may spin)
+		if (received_size < 0 and wivrn::buffers_full() and not tcp_receive_full.too_long())
+			return receive_pending();
+		if (received_size >= 0)
+			tcp_receive_full.cleared();
+#endif
 		if (received_size < 0)
-			throw std::system_error{errno, std::generic_category()};
+			throw wivrn::socket_error("TCP receive");
 
 		if (received_size == 0)
 			throw socket_shutdown{};
 
 		if (decrypter)
 		{
-			std::span<uint8_t> received_data{&*data.end(), (size_t)received_size};
+			std::span<uint8_t> received_data{data.data() + data.size(), (size_t)received_size};
 			decrypter.decrypt_in_place(received_data);
 		}
 
@@ -524,11 +667,11 @@ size_t wivrn::TCP::send_raw(serialization_packet && packet)
 	std::vector<std::span<uint8_t>> & data = packet;
 
 	uint32_t size = 0;
-	iovecs.emplace_back(&size, sizeof(size));
+	iovecs.push_back(iovec{&size, sizeof(size)});
 	for (const auto & span: data)
 	{
 		size += span.size_bytes();
-		iovecs.emplace_back(span.data(), span.size_bytes());
+		iovecs.push_back(iovec{span.data(), span.size_bytes()});
 	}
 
 	msghdr hdr{
@@ -556,7 +699,20 @@ size_t wivrn::TCP::send_raw(serialization_packet && packet)
 			throw socket_shutdown{};
 
 		if (sent < 0)
-			throw std::system_error{errno, std::generic_category()};
+		{
+#ifdef _WIN32
+			// The system's buffers full: most likely nothing was sent (see tcp_send_full); tried again, up to 5 s
+			if (wivrn::buffers_full() and not tcp_send_full.too_long())
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				continue;
+			}
+#endif
+			throw wivrn::socket_error();
+		}
+#ifdef _WIN32
+		tcp_send_full.cleared();
+#endif
 
 		total_sent += sent;
 
@@ -594,13 +750,13 @@ size_t wivrn::TCP::send_many_raw(std::span<serialization_packet> packets)
 		std::vector<std::span<uint8_t>> & data = packet;
 
 		auto & size = sizes.emplace_back(0);
-		iovecs.emplace_back(&size, sizeof(size));
+		iovecs.push_back(iovec{&size, sizeof(size)});
 		spans.emplace_back((uint8_t *)&size, sizeof(size));
 
 		for (const auto & span: data)
 		{
 			size += span.size_bytes();
-			iovecs.emplace_back(span.data(), span.size_bytes());
+			iovecs.push_back(iovec{span.data(), span.size_bytes()});
 			spans.emplace_back(span.data(), span.size_bytes());
 		}
 	}
@@ -630,7 +786,20 @@ size_t wivrn::TCP::send_many_raw(std::span<serialization_packet> packets)
 			throw socket_shutdown{};
 
 		if (sent < 0)
-			throw std::system_error{errno, std::generic_category()};
+		{
+#ifdef _WIN32
+			// The system's buffers full: most likely nothing was sent (see tcp_send_full); tried again, up to 5 s
+			if (wivrn::buffers_full() and not tcp_send_full.too_long())
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				continue;
+			}
+#endif
+			throw wivrn::socket_error();
+		}
+#ifdef _WIN32
+		tcp_send_full.cleared();
+#endif
 
 		total_sent += sent;
 

@@ -27,17 +27,17 @@
 #include "wivrn_ipc.h"
 #include "wivrn_sockets.h"
 
-#include <sys/poll.h>
 
 std::unique_ptr<wivrn::TCP> wivrn::accept_connection(wivrn_session & cnx, std::stop_token stop, std::function<void(wivrn_session &)> tick)
 {
 	wivrn_ipc_socket_monado->send(from_monado::headset_disconnected{});
 
-	wivrn::TCPListener listener(configuration().port);
+	const auto config = configuration();
+	wivrn::TCPListener listener(config.port, config.listen_address);
 
 	pollfd fds[2]{
-	        {.fd = listener.get_fd(), .events = POLLIN},
-	        {.fd = wivrn_ipc_socket_monado->get_fd(), .events = POLLIN},
+	        {.fd = static_cast<decltype(pollfd::fd)>(listener.get_fd()), .events = POLLIN},
+	        {.fd = static_cast<decltype(pollfd::fd)>(wivrn_ipc_socket_monado->get_fd()), .events = POLLIN},
 	};
 
 	while (not stop.stop_requested())

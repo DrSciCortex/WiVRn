@@ -21,7 +21,7 @@
 #include "wivrn_packets.h"
 
 #include <cstdint>
-#include <linux/input-event-codes.h>
+#include "linux_input_codes.h"
 
 namespace wivrn
 {

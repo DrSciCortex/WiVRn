@@ -87,6 +87,10 @@ class wivrn_session : public xrt_system_devices
 
 	tracking_control control;
 
+#ifdef WIVRN_FEATURE_CYBERFINGER
+	cf::WivrnDriver cyberfinger; // before the controllers, which point into it
+#endif
+
 	wivrn_hmd hmd;
 	wivrn_controller left_controller;
 	int32_t left_controller_index;

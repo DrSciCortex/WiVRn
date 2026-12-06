@@ -26,6 +26,10 @@
 #include "hand_joints_list.h"
 #include "pose_list.h"
 
+#ifdef WIVRN_FEATURE_CYBERFINGER
+#include "CfWivrn.h"
+#endif
+
 #include <mutex>
 #include <vector>
 
@@ -53,6 +57,10 @@ class wivrn_controller : public xrt_device
 
 	wivrn::wivrn_session * cnx;
 
+#ifdef WIVRN_FEATURE_CYBERFINGER
+	cf::WivrnHand * cyberfinger = nullptr;
+#endif
+
 public:
 	using base_t = xrt_device;
 	wivrn_controller(xrt_device_name name, int hand_id, xrt_device * hmd, wivrn::wivrn_session * cnx);
@@ -75,6 +83,14 @@ public:
 	void update_hand_tracking(const from_headset::hand_tracking &, const clock_offset &);
 
 	void reset_history();
+
+#ifdef WIVRN_FEATURE_CYBERFINGER
+	// A CyberFinger worn on this hand: its inputs and haptics, the hand's poses with its IMU
+	void set_cyberfinger(cf::WivrnHand * hand)
+	{
+		cyberfinger = hand;
+	}
+#endif
 };
 
 } // namespace wivrn

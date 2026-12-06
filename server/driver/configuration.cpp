@@ -215,6 +215,18 @@ configuration::configuration()
 		if (auto it = json.find("port"); it != json.end())
 			port = *it;
 
+		if (auto it = json.find("listen-address"); it != json.end())
+			listen_address = *it;
+
+		if (auto it = json.find("audio-speaker-capture"); it != json.end())
+			audio_speaker_capture = *it;
+
+		if (auto it = json.find("audio-speaker-capture-child"); it != json.end())
+			audio_speaker_capture_child = *it;
+
+		if (auto it = json.find("audio-mic-device"); it != json.end())
+			audio_mic_device = *it;
+
 		if (auto it = json.find("hostname"); it != json.end())
 			hostname = *it;
 
@@ -299,11 +311,26 @@ std::string to_iso8601(std::chrono::zoned_time<T> timestamp)
 
 std::optional<std::chrono::system_clock::time_point> from_iso8601(const std::string & timestamp)
 {
-	tm t;
+	tm t{};
+#ifdef _WIN32
+	// No strptime: parse YYYY-MM-DDTHH:MM:SS followed by an optional +HHMM/-HHMM offset
+	int offset = 0;
+	char sign = 0;
+	int off_h = 0, off_m = 0;
+	int n = sscanf(timestamp.c_str(), "%d-%d-%dT%d:%d:%d%c%2d%2d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec, &sign, &off_h, &off_m);
+	if (n < 6)
+		return std::nullopt;
+	t.tm_year -= 1900;
+	t.tm_mon -= 1;
+	if (n == 9 and (sign == '+' or sign == '-'))
+		offset = (sign == '-' ? -1 : 1) * (off_h * 3600 + off_m * 60);
+	return std::chrono::system_clock::from_time_t(_mkgmtime(&t) - offset);
+#else
 	if (strptime(timestamp.c_str(), "%FT%H:%M:%S%z", &t) == nullptr)
 		return std::nullopt;
 
 	return std::chrono::system_clock::from_time_t(mktime(&t));
+#endif
 }
 
 std::vector<headset_key> known_keys()
@@ -358,9 +385,12 @@ static void save_keys(const std::vector<headset_key> & keys)
 
 	std::filesystem::path known_keys_file_new = known_keys_file;
 	known_keys_file_new += ".new";
+	std::error_code mkdir_ec;
+	std::filesystem::create_directories(known_keys_file.parent_path(), mkdir_ec);
 
 	std::ofstream file(known_keys_file_new);
 	file.write(json_str.data(), json_str.size());
+	file.close(); // Windows cannot rename a file that is still open
 
 	std::error_code ec;
 	std::filesystem::rename(known_keys_file_new, known_keys_file, ec);

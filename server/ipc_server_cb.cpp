@@ -31,6 +31,8 @@ void ipc_server_cb::mainloop_entering(ipc_server * server, xrt_instance * xrt_in
 {
 	auto inst = static_cast<wivrn::instance *>(xrt_inst);
 	inst->set_ipc_server(server);
+	if (on_ready)
+		on_ready();
 }
 
 void ipc_server_cb::mainloop_leaving(ipc_server * server, xrt_instance * xrt_inst)

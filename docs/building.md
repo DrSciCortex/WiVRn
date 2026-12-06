@@ -35,6 +35,43 @@ For more advanced options, check [CMakeLists.txt](../CMakeLists.txt).
 
 For the Flatpak, see [flatpak](flatpak.md).
 
+## Windows server with CyberFinger
+
+Use an x64 Visual Studio developer shell with CMake, Ninja and vcpkg. Set
+`VCPKG_ROOT` to a bootstrapped vcpkg checkout. With the Windows-capable
+CyberFinger_SteamVR sources in a sibling checkout, run from WiVRn in PowerShell
+
+```powershell
+cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  -DWIVRN_BUILD_DASHBOARD=ON `
+  "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+  "-DWIVRN_CYBERFINGER_DIR=$((Resolve-Path ../CyberFinger_SteamVR).Path)"
+cmake --build build-win --target wivrn-server openxr_wivrn wivrn-dashboard
+```
+
+Start `build-win/server/wivrn-dashboard.exe` to launch the server. **Enable pairing**
+displays a PIN for a new headset. **Show console** displays the server log and retains
+errors after the session exits. Closing the dashboard stops the server it launched.
+For a portable Quest test bundle, place `quest-lan.json` beside the dashboard.
+If `hello_xr.exe` is also present, the dashboard launches it with D3D11 on connection.
+
+The server and its OpenXR runtime are in `build-win/server`. For a Quest on Wi-Fi,
+set `listen-address` in `%APPDATA%\wivrn\config.json` to the PC's LAN IP address.
+Start `build-win/server/wivrn-server.exe --pairing`, connect to that address in
+the matching WiVRn headset app and enter the PIN shown by the server. To launch
+an OpenXR application when the headset connects, append `-- app.exe` and its arguments.
+
+Enable hand tracking on the Quest. Put the Touch controllers down and start the
+Windows CyberFinger Bridge in **VR Mode (BLE→WiVRn)**. The bridge's Skeleton tab
+shows WiVRn's hands. Check each trigger and stick in the application, then pick up
+a Touch controller to check handover. Closing the bridge releases the CyberFinger
+inputs after the driver's timeout. SteamVR's CyberFinger driver uses the same
+local UDP ports, so close SteamVR for this test.
+
+The virtual headset in `agent` already sends hand joints and Touch controller
+inputs. Physical CyberFingers use the same WiVRn controller device, with optical
+tracking from the headset and buttons, stick and IMU reports from the bridge.
+
 ## Profiling / tracing build
 
 To build the server with Perfetto tracing for local profiling, use the `server-tracing` preset (it is the `server` preset plus `WIVRN_USE_PERFETTO=ON`):

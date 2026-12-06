@@ -20,6 +20,7 @@ add_library(wivrn-common STATIC EXCLUDE_FROM_ALL
     smp.cpp
     secrets.cpp
     wivrn_sockets.cpp
+    wivrn_sockets_platform.cpp
     utils/strings.cpp
     vk/allocation.cpp
     vk/error_category.cpp
@@ -31,15 +32,22 @@ if (WIVRN_BUILD_DASHBOARD OR WIVRN_BUILD_SERVER)
     add_library(wivrn-common-server STATIC EXCLUDE_FROM_ALL
         application.cpp
         utils/flatpak.cpp
-        utils/load_icon.cpp
         utils/ini.cpp
         utils/steam_info.cpp
         utils/vdf.cpp
         utils/xdg_icon_lookup.cpp
     )
-    target_link_libraries(wivrn-common-server
-        PRIVATE nlohmann_json::nlohmann_json PNG::PNG PkgConfig::librsvg-2.0 LibArchive::LibArchive Boost::iostreams
-        PUBLIC wivrn-common-base)
+    if (WIN32)
+        target_sources(wivrn-common-server PRIVATE utils/load_icon_stub.cpp)
+        target_link_libraries(wivrn-common-server
+            PRIVATE nlohmann_json::nlohmann_json Boost::iostreams
+            PUBLIC wivrn-common-base)
+    else()
+        target_sources(wivrn-common-server PRIVATE utils/load_icon.cpp)
+        target_link_libraries(wivrn-common-server
+            PRIVATE nlohmann_json::nlohmann_json PNG::PNG PkgConfig::librsvg-2.0 LibArchive::LibArchive Boost::iostreams
+            PUBLIC wivrn-common-base)
+    endif()
 
     if (WIVRN_BUILD_TEST)
         add_executable(list-apps
@@ -78,4 +86,7 @@ endif()
 
 target_include_directories(wivrn-common-base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(wivrn-common PUBLIC Boost::pfr OpenSSL::Crypto wivrn-external wivrn-common-base)
+if (WIN32)
+    target_link_libraries(wivrn-common PUBLIC ws2_32)
+endif()
 target_compile_definitions(wivrn-common PUBLIC VULKAN_HPP_NO_STRUCT_CONSTRUCTORS)

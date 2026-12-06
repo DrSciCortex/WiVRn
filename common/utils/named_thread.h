@@ -19,9 +19,15 @@
 
 #pragma once
 
-#include <pthread.h>
+#include <string>
 #include <thread>
 #include <utility>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 
 namespace utils
 {
@@ -29,7 +35,12 @@ template <typename... Args>
 std::thread named_thread(const std::string & name, Args &&... args)
 {
 	std::thread t{std::forward<Args>(args)...};
+#ifdef _WIN32
+	std::wstring wname(name.begin(), name.end());
+	SetThreadDescription(t.native_handle(), wname.c_str());
+#else
 	pthread_setname_np(t.native_handle(), name.substr(0, 15).c_str());
+#endif
 	return t;
 }
 } // namespace utils

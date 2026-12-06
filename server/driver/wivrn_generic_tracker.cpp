@@ -21,6 +21,7 @@
 #include "wivrn_generic_tracker.h"
 #include "utils/method.h"
 #include "wivrn_session.h"
+#include "utils/strlcpy.h"
 
 #include "util/u_device_id.h"
 #include "util/u_logging.h"

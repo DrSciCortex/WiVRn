@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <utility>
 #include <openxr/openxr.h>
 
 struct packed_quaternion
@@ -101,7 +102,7 @@ struct packed_quaternion
 				return {q1, q2, q3, q0};
 		}
 
-		__builtin_unreachable();
+		std::unreachable();
 	}
 };
 

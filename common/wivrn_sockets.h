@@ -21,14 +21,13 @@
 
 #include "crypto.h"
 #include "wivrn_serialization.h"
+#include "wivrn_sockets_compat.h"
 
 #include <atomic>
 #include <cassert>
 #include <exception>
-#include <fcntl.h>
 #include <memory>
 #include <mutex>
-#include <netinet/ip.h>
 #include <span>
 #include <utility>
 #include <vector>
@@ -163,6 +162,8 @@ class TCPListener : public fd_base
 public:
 	TCPListener() = default;
 	TCPListener(int port);
+	// address: IPv6 or IPv4 literal, empty or "::" for all interfaces
+	TCPListener(int port, const std::string & address);
 
 	template <typename T = TCP>
 	std::pair<T, sockaddr_in6> accept()
@@ -171,10 +172,10 @@ public:
 		sockaddr_in6 addr{};
 		socklen_t addrlen = sizeof(addr);
 
-		int fd2 = ::accept(fd, (sockaddr *)&addr, &addrlen);
-		fcntl(fd, F_SETFD, FD_CLOEXEC);
+		int fd2 = (int)::accept(fd, (sockaddr *)&addr, &addrlen);
 		if (fd2 < 0)
-			throw std::system_error{errno, std::generic_category()};
+			throw socket_error();
+		fcntl(fd2, F_SETFD, FD_CLOEXEC);
 
 		return {T{fd2}, addr};
 	}

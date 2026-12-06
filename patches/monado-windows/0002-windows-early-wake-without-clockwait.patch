@@ -1,0 +1,45 @@
+From ae3b917cfd77cd12d462c4f3420bd8a71ec428d3 Mon Sep 17 00:00:00 2001
+From: markovg <markovg@users.noreply.github.com>
+Date: Tue, 29 Sep 2026 05:05:49 -0400
+Subject: [PATCH] Windows: early wake without pthread_cond_clockwait
+
+WiVRn's early-wake patch waits with pthread_cond_clockwait(CLOCK_MONOTONIC),
+which is glibc-only. On Windows, express the monotonic wake-up time as an
+absolute realtime deadline for pthread_cond_timedwait.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/xrt/compositor/multi/comp_multi_system.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/src/xrt/compositor/multi/comp_multi_system.c b/src/xrt/compositor/multi/comp_multi_system.c
+index 8c02280b0..d3e6eddfb 100644
+--- a/src/xrt/compositor/multi/comp_multi_system.c
++++ b/src/xrt/compositor/multi/comp_multi_system.c
+@@ -450,10 +450,23 @@ wait_frame(struct multi_system_compositor *msc, struct xrt_compositor *xc, int64
+ 	// When we should wake up is in the past:ish.
+ 	if (! fuzzy_in_the_past) {
+ 		struct timespec wake_ts;
++#ifdef XRT_OS_WINDOWS
++		// pthread_cond_clockwait is glibc-only: express the monotonic wake-up time as a realtime deadline
++		struct timespec realtime_now;
++		timespec_get(&realtime_now, TIME_UTC);
++		int64_t deadline_ns = (int64_t)realtime_now.tv_sec * U_TIME_1S_IN_NS + realtime_now.tv_nsec +
++		                      (wake_up_time_ns - now_ns);
++		wake_ts.tv_sec = (time_t)(deadline_ns / U_TIME_1S_IN_NS);
++		wake_ts.tv_nsec = (long)(deadline_ns % U_TIME_1S_IN_NS);
++		os_mutex_lock(&msc->wake_mutex);
++		pthread_cond_timedwait(&msc->wake_cond.cond, &msc->wake_mutex.mutex, &wake_ts);
++		os_mutex_unlock(&msc->wake_mutex);
++#else
+ 		os_ns_to_timespec(wake_up_time_ns, &wake_ts);
+ 		os_mutex_lock(&msc->wake_mutex);
+ 		pthread_cond_clockwait(&msc->wake_cond.cond, &msc->wake_mutex.mutex, CLOCK_MONOTONIC, &wake_ts);
+ 		os_mutex_unlock(&msc->wake_mutex);
++#endif
+ 	}
+ }
+ 
+-- 
+2.47.1.windows.1
+
