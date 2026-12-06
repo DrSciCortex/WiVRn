@@ -33,6 +33,9 @@ struct application
 	std::string exec;
 	std::optional<std::filesystem::path> icon_path;
 	std::optional<std::string> path;
+#ifdef _WIN32
+	std::string launch_arguments; // original Windows command-line tail from the VR manifest
+#endif
 };
 
 std::unordered_map<std::string, application> list_applications();

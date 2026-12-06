@@ -3,7 +3,9 @@
 #include "utils/vdf.h"
 
 #include <windows.h>
+#include <fstream>
 #include <iostream>
+#include <nlohmann/json.hpp>
 #include <set>
 
 namespace fs = std::filesystem;
@@ -60,6 +62,104 @@ fs::path openxr_executable(const fs::path & install)
 	}
 	return launcher;
 }
+using catalog = std::unordered_map<std::string, application>;
+using json = nlohmann::json;
+
+json read_json(const fs::path & file)
+{
+	std::ifstream stream(file, std::ios::binary);
+	if (!stream)
+		return {};
+	auto result = json::parse(stream, nullptr, false);
+	if (result.is_discarded())
+		std::cerr << "Invalid JSON in " << file << '\n';
+	return result;
+}
+
+std::string utf8(const fs::path & path)
+{
+	auto text = path.u8string();
+	return {text.begin(), text.end()};
+}
+
+void add_registration(catalog & apps, const fs::path & manifest, const json & entry)
+{
+	auto key = entry.at("app_key").get<std::string>();
+	if (key.empty() || key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != key.npos ||
+	    key.starts_with("steam.overlay.") || entry.value("is_dashboard_overlay", false) || entry.value("is_internal", false))
+		return;
+	std::string id = "vr." + key;
+	if (key.starts_with("steam.app.") && key.size() > 10 && key.find_first_not_of("0123456789", 10) == key.npos)
+		id = key.substr(10); // preserve saved dashboard selections and native OpenXR launchers
+	if (apps.contains(id))
+		return;
+
+	application app;
+	const auto & strings = entry.at("strings");
+	for (const auto & [locale, translation] : strings.items())
+		if (translation.contains("name") && translation["name"].is_string())
+			app.name.emplace(locale, translation["name"].get<std::string>());
+	auto english = app.name.find("en_us");
+	auto title = english != app.name.end() ? english->second : app.name.empty() ? key : app.name.begin()->second;
+	app.name[""] = std::move(title);
+	auto type = entry.value("launch_type", std::string("binary"));
+	if (type == "binary")
+	{
+		auto binary = manifest.parent_path() / fs::u8path(entry.at("binary_path_windows").get<std::string>());
+		if (_wcsicmp(binary.extension().c_str(), L".exe") != 0 || !fs::is_regular_file(binary))
+			return;
+		app.exec = utf8(binary);
+		auto cwd = entry.value("working_directory", std::string{});
+		if (!cwd.empty())
+			app.path = utf8(manifest.parent_path() / fs::u8path(cwd));
+		app.launch_arguments = entry.value("arguments", std::string{});
+	}
+	else if (type == "url")
+	{
+		app.exec = entry.at("url").get<std::string>();
+		if (!key.starts_with("steam.app.") || !app.exec.starts_with("steam://launch/" + id + "/"))
+			return;
+	}
+	else
+		return;
+	apps.emplace(std::move(id), std::move(app));
+}
+
+void add_steamvr_apps(catalog & apps, const fs::path & steam)
+{
+	std::set<fs::path> configs;
+	if (!steam.empty())
+		configs.insert(steam / L"config");
+	if (auto local = _wgetenv(L"LOCALAPPDATA"))
+	{
+		auto paths = read_json(fs::path(local) / L"openvr/openvrpaths.vrpath");
+		if (paths.contains("config") && paths["config"].is_array())
+			for (const auto & dir : paths["config"])
+				if (dir.is_string())
+					configs.insert(fs::u8path(dir.get<std::string>()));
+	}
+	std::set<fs::path> manifests;
+	for (const auto & dir : configs)
+	{
+		manifests.insert(dir / L"steamapps.vrmanifest");
+		auto config = read_json(dir / L"appconfig.json");
+		if (config.contains("manifest_paths") && config["manifest_paths"].is_array())
+			for (const auto & path : config["manifest_paths"])
+				if (path.is_string())
+					manifests.insert(dir / fs::u8path(path.get<std::string>()));
+	}
+	for (const auto & file : manifests)
+	{
+		auto manifest = read_json(file);
+		if (!manifest.contains("applications") || !manifest["applications"].is_array())
+			continue;
+		for (const auto & entry : manifest["applications"])
+		{
+			try { add_registration(apps, file, entry); }
+			catch (const std::exception & e) { std::cerr << "Skipping VR registration in " << file << ": " << e.what() << '\n'; }
+		}
+	}
+}
 } // namespace
 
 std::unordered_map<std::string, application> list_applications()
@@ -67,7 +167,10 @@ std::unordered_map<std::string, application> list_applications()
 	std::unordered_map<std::string, application> apps;
 	auto steam = steam_root();
 	if (steam.empty())
+	{
+		add_steamvr_apps(apps, steam);
 		return apps;
+	}
 	std::set<fs::path> libraries{steam / L"steamapps"};
 	try
 	{
@@ -104,6 +207,7 @@ std::unordered_map<std::string, application> list_applications()
 			catch (const std::exception & e) { std::cerr << e.what() << '\n'; }
 		}
 	}
+	add_steamvr_apps(apps, steam);
 	return apps;
 }
 }

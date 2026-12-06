@@ -234,10 +234,23 @@ class session_application
 	HANDLE process = nullptr;
 
 public:
-	session_application(const std::vector<std::string> & args)
+	session_application(const std::vector<std::string> & args, const application * registration)
 	{
 		if (args.empty())
 			return;
+		if (registration && registration->exec.starts_with("steam://launch/"))
+		{
+			std::cerr << "Requesting Steam VR launch: " << registration->exec << std::endl;
+			auto uri = widen(registration->exec);
+			SHELLEXECUTEINFOW info{.cbSize = sizeof(SHELLEXECUTEINFOW)};
+			info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+			info.lpVerb = L"open";
+			info.lpFile = uri.c_str();
+			info.nShow = SW_SHOWNORMAL;
+			if (!ShellExecuteExW(&info))
+				throw std::system_error(GetLastError(), std::system_category(), "Steam VR launch");
+			return; // Steam owns the game's process and lifetime.
+		}
 
 		std::string command_line;
 		for (const auto & arg: args)
@@ -246,6 +259,8 @@ public:
 				command_line += ' ';
 			command_line += quote_argument(arg);
 		}
+		if (registration && !registration->launch_arguments.empty())
+			command_line += ' ' + registration->launch_arguments;
 
 		std::vector<std::pair<std::wstring, std::wstring>> env{
 		        {L"XR_RUNTIME_JSON", runtime_manifest().wstring()},
@@ -264,6 +279,8 @@ public:
 
 		std::filesystem::path exe = widen(args.front());
 		std::wstring working_dir = exe.has_parent_path() ? exe.parent_path().wstring() : std::wstring{};
+		if (registration && registration->path)
+			working_dir = widen(*registration->path);
 		std::wstring wcommand_line = widen(command_line);
 
 		STARTUPINFOW si{.cb = sizeof(STARTUPINFOW)};
@@ -363,7 +380,7 @@ struct session_launcher
 	std::mutex mutex;
 	std::optional<session_application> current;
 
-	void start(const std::vector<std::string> & args)
+	void start(const std::vector<std::string> & args, const application * registration = nullptr)
 	{
 		std::lock_guard lock(mutex);
 		if (current && current->running())
@@ -371,7 +388,7 @@ struct session_launcher
 			std::cerr << "Close the running application before launching another." << std::endl;
 			return;
 		}
-		current.emplace(args);
+		current.emplace(args, registration);
 	}
 
 	void start_id(const std::string & id)
@@ -381,7 +398,7 @@ struct session_launcher
 		auto it = apps.find(id);
 		if (it == apps.end())
 			throw std::runtime_error("Application is no longer installed or available");
-		start({it->second.exec});
+		start({it->second.exec}, &it->second);
 	}
 };
 

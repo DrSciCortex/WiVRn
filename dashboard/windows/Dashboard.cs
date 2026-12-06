@@ -164,8 +164,7 @@ internal sealed class Dashboard : Form
         var titles = new List<KeyValuePair<string, string>>();
         foreach (string line in installed) {
             var fields = line.TrimEnd('\r').Split('\t');
-            ulong id;
-            if (fields.Length == 2 && UInt64.TryParse(fields[0], out id))
+            if (fields.Length == 2 && Regex.IsMatch(fields[0], @"\A(?:[0-9]+|vr\.[A-Za-z0-9._-]+)\z"))
                 titles.Add(new KeyValuePair<string, string>(fields[0], fields[1]));
         }
         titles.Sort((left, right) => StringComparer.CurrentCultureIgnoreCase.Compare(left.Value, right.Value));

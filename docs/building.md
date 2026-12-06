@@ -56,8 +56,13 @@ For a portable Quest test bundle, place `quest-lan.json` beside the dashboard.
 Use **App on connect** to choose an installed game, or **Choose in headset** to
 pick from the Applications menu after connecting. WiVRn discovers Unity and
 Unreal games with recognizable OpenXR installations in the local Steam libraries.
+It also reads SteamVR's VR game list and registered application manifests,
+including non-Steam shortcuts. It prefers a detected native OpenXR executable,
+honors the arguments and working directory of registered executables, and passes
+Steam VR launch URLs to Steam. OpenVR games require an OpenVR-to-OpenXR runtime
+to stream through WiVRn. A Steam-launched game uses Steam's runtime environment.
 **Browse…** accepts another native OpenXR executable and optional launch arguments.
-Games launch with this server's OpenXR runtime and their own working directory.
+Directly launched executables inherit this server's OpenXR runtime.
 The dashboard remembers the selection. A change during a session applies on
 the next connection. **Server configuration** uses the configured application,
 and **HelloXR (test)** is available if the sample is installed beside the dashboard.
