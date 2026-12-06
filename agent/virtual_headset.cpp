@@ -19,6 +19,7 @@
 #include "virtual_headset.h"
 
 #include "crypto.h"
+#include "governor.h"
 #include "protocol_version.h"
 #include "secrets.h"
 #include "smp.h"
@@ -57,99 +58,15 @@ constexpr uint8_t tracked_flags = from_headset::pose_flags::orientation_valid |
 constexpr size_t max_speaker_seconds = 10;
 constexpr size_t max_mic_seconds = 5;
 
-// --- small quaternion / vector helpers --------------------------------------------------------------------------
-XrVector3f operator-(const XrVector3f & a, const XrVector3f & b)
-{
-	return {a.x - b.x, a.y - b.y, a.z - b.z};
-}
-XrVector3f operator+(const XrVector3f & a, const XrVector3f & b)
-{
-	return {a.x + b.x, a.y + b.y, a.z + b.z};
-}
-XrVector3f operator*(const XrVector3f & a, float s)
-{
-	return {a.x * s, a.y * s, a.z * s};
-}
-float length(const XrVector3f & a)
-{
-	return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
-}
-
-XrQuaternionf normalize(XrQuaternionf q)
-{
-	float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
-	if (n < 1e-6f)
-		return {0, 0, 0, 1};
-	return {q.x / n, q.y / n, q.z / n, q.w / n};
-}
-
-float dot(const XrQuaternionf & a, const XrQuaternionf & b)
-{
-	return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
-}
-
-XrQuaternionf slerp(XrQuaternionf a, XrQuaternionf b, float t)
-{
-	float d = dot(a, b);
-	if (d < 0)
-	{
-		b = {-b.x, -b.y, -b.z, -b.w};
-		d = -d;
-	}
-	if (d > 0.9995f)
-		return normalize({a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), a.z + t * (b.z - a.z), a.w + t * (b.w - a.w)});
-	float theta = std::acos(std::clamp(d, -1.f, 1.f));
-	float s = std::sin(theta);
-	float wa = std::sin((1 - t) * theta) / s;
-	float wb = std::sin(t * theta) / s;
-	return {wa * a.x + wb * b.x, wa * a.y + wb * b.y, wa * a.z + wb * b.z, wa * a.w + wb * b.w};
-}
-
-float angle_between(const XrQuaternionf & a, const XrQuaternionf & b)
-{
-	return 2 * std::acos(std::clamp(std::abs(dot(a, b)), 0.f, 1.f));
-}
-
-XrQuaternionf multiply(const XrQuaternionf & a, const XrQuaternionf & b)
-{
-	return {
-	        a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-	        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-	        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-	        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
-	};
-}
-
-XrVector3f rotate(const XrQuaternionf & q, const XrVector3f & v)
-{
-	XrQuaternionf p{v.x, v.y, v.z, 0};
-	XrQuaternionf c{-q.x, -q.y, -q.z, q.w};
-	auto r = multiply(multiply(q, p), c);
-	return {r.x, r.y, r.z};
-}
-
+// --- small helpers (the quaternion and vector ones, multiply and rotate included, are in governor.h) -------------
 XrPosef to_xr(const pose & p)
 {
 	return {.orientation = p.orientation, .position = p.position};
 }
 
-// Moves `current` toward `target` within the speed limits, over dt seconds
-pose govern(const pose & current, const pose & target, float dt, const actuation_limits & limits)
-{
-	pose out;
-	auto delta = target.position - current.position;
-	float distance = length(delta);
-	float max_step = limits.max_linear_speed * dt;
-	out.position = distance > max_step ? current.position + delta * (max_step / distance) : target.position;
-
-	float angle = angle_between(current.orientation, target.orientation);
-	float max_angle = limits.max_angular_speed * dt;
-	out.orientation = angle > max_angle ? slerp(current.orientation, target.orientation, max_angle / angle) : normalize(target.orientation);
-	return out;
-}
-
 pose clamp_to_play_space(pose p, const actuation_limits & limits)
 {
+	require_finite(p); // a NaN or an infinity would pass the clamps below (governor.h)
 	float horizontal = std::sqrt(p.position.x * p.position.x + p.position.z * p.position.z);
 	if (horizontal > limits.max_horizontal_offset)
 	{
@@ -401,6 +318,11 @@ struct virtual_headset::impl
 	std::array<std::optional<std::array<pose, XR_HAND_JOINT_COUNT_EXT>>, 2> hand_actual;
 	std::vector<std::optional<pose>> tracker_target;
 	std::vector<std::optional<pose>> tracker_actual;
+	// where each part last was, kept while it is untracked, so that it comes back from there (governor.h, step_part
+	// and step_hand)
+	std::array<std::optional<pose>, 2> controller_last;
+	std::array<std::optional<std::array<pose, XR_HAND_JOINT_COUNT_EXT>>, 2> hand_last;
+	std::vector<std::optional<pose>> tracker_last;
 	std::array<float, XR_FACE_EXPRESSION2_COUNT_FB> face{};
 	bool present = true;
 	bool present_sent = false;
@@ -444,11 +366,13 @@ struct virtual_headset::impl
 	{
 		tracker_target.resize(std::clamp(config.body_trackers, 0, int(from_headset::htc_body::max_tracked_poses)));
 		tracker_actual.resize(tracker_target.size());
+		tracker_last.resize(tracker_target.size());
 		for (int hand = 0; hand < 2; ++hand)
 		{
 			// Default controller pose: hands relaxed at the sides
 			controller_target[hand] = pose{.position = {hand == 0 ? -0.25f : 0.25f, 0.9f, -0.1f}};
 			controller_actual[hand] = controller_target[hand];
+			controller_last[hand] = controller_target[hand];
 		}
 	}
 
@@ -840,12 +764,13 @@ struct virtual_headset::impl
 		XrTime last = now();
 		while (not stop.stop_requested() and running)
 		{
-			float rate = refresh_rate > 0 ? refresh_rate.load() : config.preferred_refresh_rate;
-			auto period = std::chrono::nanoseconds(int64_t(1e9 / std::max(rate, 10.f)));
+			// the rate within 10 to 120 Hz, and each tick credited only the time that passed (governor.h)
+			float rate = tracking_rate(refresh_rate > 0 ? refresh_rate.load() : config.preferred_refresh_rate);
+			auto period = std::chrono::nanoseconds(int64_t(1e9 / rate));
 			auto next = std::chrono::steady_clock::now() + period;
 
 			XrTime t0 = now();
-			float dt = std::clamp((t0 - last) / 1e9f, 1e-4f, 0.1f);
+			float dt = tick_seconds(t0, last);
 			last = t0;
 
 			try
@@ -876,40 +801,20 @@ struct virtual_headset::impl
 
 		std::lock_guard lock(state_mutex);
 
-		// Safety governor: the avatar moves toward the commanded poses within the speed limits
-		head_actual = govern(head_actual, head_target, dt, limits);
+		// Safety governor: the avatar moves toward the commanded poses within the speed limits, and a part that comes
+		// back after being untracked moves from where it last was, never jumping within its channel (governor.h:
+		// step_part, step_hand). A switch between a hand's two channels, its controller grip and its hand-tracking palm,
+		// is not governed yet.
+		head_actual = govern(head_actual, head_target, dt, limits.max_linear_speed, limits);
 		for (int hand = 0; hand < 2; ++hand)
 		{
-			if (controller_target[hand])
-				controller_actual[hand] = controller_actual[hand] ? govern(*controller_actual[hand], *controller_target[hand], dt, limits) : *controller_target[hand];
-			else
-				controller_actual[hand].reset();
-
-			if (hand_target[hand])
-			{
-				if (not hand_actual[hand])
-					hand_actual[hand] = hand_target[hand];
-				else
-				{
-					// Limit the wrist speed and move the whole hand with it
-					const auto & target = *hand_target[hand];
-					auto & actual = *hand_actual[hand];
-					auto governed = govern(actual[XR_HAND_JOINT_WRIST_EXT], target[XR_HAND_JOINT_WRIST_EXT], dt, limits);
-					auto shift = governed.position - target[XR_HAND_JOINT_WRIST_EXT].position;
-					for (size_t j = 0; j < actual.size(); ++j)
-						actual[j] = {.position = target[j].position + shift, .orientation = target[j].orientation};
-				}
-			}
-			else
-				hand_actual[hand].reset();
+			step_part(controller_actual[hand], controller_last[hand], controller_target[hand], head_actual, dt, limits.max_hand_speed, limits);
+			// Every joint moves and turns within the hands' limits, carried with the governed wrist; a hand never
+			// tracked starts where its controller last was
+			step_hand(hand_actual[hand], hand_last[hand], hand_target[hand], XR_HAND_JOINT_WRIST_EXT, controller_last[hand] ? *controller_last[hand] : head_actual, dt, limits.max_hand_speed, limits);
 		}
 		for (size_t i = 0; i < tracker_target.size(); ++i)
-		{
-			if (tracker_target[i])
-				tracker_actual[i] = tracker_actual[i] ? govern(*tracker_actual[i], *tracker_target[i], dt, limits) : *tracker_target[i];
-			else
-				tracker_actual[i].reset();
-		}
+			step_part(tracker_actual[i], tracker_last[i], tracker_target[i], head_actual, dt, limits.max_linear_speed, limits);
 
 		for (auto prediction: predictions)
 		{
@@ -1206,6 +1111,8 @@ void virtual_headset::set_head(const pose & head)
 
 void virtual_headset::set_gaze(const std::optional<XrQuaternionf> & gaze)
 {
+	if (gaze and not finite(*gaze))
+		throw std::invalid_argument("the gaze must be finite numbers");
 	std::optional<XrQuaternionf> g = gaze ? std::optional(normalize(*gaze)) : std::nullopt;
 	{
 		std::lock_guard lock(p->state_mutex);
@@ -1252,6 +1159,8 @@ void virtual_headset::set_controller(int hand, const std::optional<pose> & grip)
 
 void virtual_headset::set_input(device_id id, float value)
 {
+	if (not std::isfinite(value)) // NaN passes std::clamp
+		throw std::invalid_argument("an input's value must be a finite number");
 	value = std::clamp(value, -1.f, 1.f);
 	std::lock_guard lock(p->state_mutex);
 	auto & state = p->inputs[id];
@@ -1287,6 +1196,8 @@ void virtual_headset::set_tracker(int index, const std::optional<pose> & tracker
 
 void virtual_headset::set_face(std::span<const float> weights)
 {
+	if (not std::ranges::all_of(weights, [](float w) { return std::isfinite(w); })) // NaN passes std::clamp
+		throw std::invalid_argument("the face's weights must be finite numbers");
 	std::lock_guard lock(p->state_mutex);
 	size_t n = std::min(weights.size(), p->face.size());
 	for (size_t i = 0; i < n; ++i)

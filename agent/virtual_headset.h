@@ -32,6 +32,7 @@
 
 #pragma once
 
+#include "governor.h"
 #include "wivrn_packets.h"
 
 #include <array>
@@ -94,23 +95,7 @@ struct headset_config
 	bool tcp_only = false;
 };
 
-// Safety bounds, enforced on every command (see AvatarAgentFramework AGENTS.md, "Bounded actuation")
-struct actuation_limits
-{
-	float max_linear_speed = 3.0f;        // m/s for head, hands and trackers
-	float max_angular_speed = 12.0f;      // rad/s
-	float max_horizontal_offset = 3.0f;   // m from the origin of the play space (locomotion uses the thumbstick)
-	float min_height = 0.0f;              // m
-	float max_height = 2.5f;              // m
-	float max_mic_peak = 0.7f;            // linear, of full scale
-	float max_input_changes_per_second = 20;
-};
-
-struct pose
-{
-	XrVector3f position{0, 0, 0};
-	XrQuaternionf orientation{0, 0, 0, 1};
-};
+// The safety bounds (actuation_limits) and pose are in governor.h, with the governor that enforces the speed limits
 
 struct video_frame
 {
