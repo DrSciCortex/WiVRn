@@ -93,6 +93,11 @@ The virtual headset in `agent` already sends hand joints and Touch controller
 inputs. Physical CyberFingers use the same WiVRn controller device, with optical
 tracking from the headset and buttons, stick and IMU reports from the bridge.
 
+With the default CyberFinger mapping, tap and release either black **ST/SE**
+button to send Touch X/A (Resonite's dash). Holding it for 800 ms invokes the
+configured long-press action. Left pink toggles the headset's WiVRn Settings
+while streaming. Right pink follows the bridge's mute or FluxAction setting.
+
 ### Preview an application's scene depth
 
 The Windows OpenXR runtime accepts `XR_KHR_composition_layer_depth`. A renderer

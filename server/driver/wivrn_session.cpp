@@ -611,6 +611,14 @@ void wivrn_session::operator()(const from_headset::tracking & tracking)
 	auto left = hand_profile(0, roles.left, left_controller_index, left_hand_interaction_index);
 	auto right = hand_profile(1, roles.right, right_controller_index, right_hand_interaction_index);
 #ifdef WIVRN_FEATURE_CYBERFINGER
+	if (cyberfinger.TakeMenuOverlayPress())
+	{
+		const bool open = headset_tab == stream_tab::settings || headset_tab == stream_tab::stats ||
+		                  headset_tab == stream_tab::applications || headset_tab == stream_tab::application_launcher;
+		headset_tab = open ? stream_tab::hidden : stream_tab::settings;
+		send_control(to_headset::stream_tab_change{.tab = headset_tab});
+		U_LOG_I("CyberFinger: %s headset settings", open ? "closing" : "opening");
+	}
 	// The headset sends what applications ask for. With none asking for a hand the CyberFinger holds,
 	// ask here: the driver calibrates its IMU fusion on the hand, and its bridge shows it
 	for (int hand = 0; hand < 2; ++hand)
@@ -918,6 +926,9 @@ void wivrn_session::operator()(from_headset::refresh_rate_changed && event)
 
 void wivrn_session::operator()(from_headset::stream_tab_changed && event)
 {
+#ifdef WIVRN_FEATURE_CYBERFINGER
+	headset_tab = event.tab;
+#endif
 	send_to_main(std::move(event));
 }
 

@@ -88,7 +88,8 @@ class wivrn_session : public xrt_system_devices
 	tracking_control control;
 
 #ifdef WIVRN_FEATURE_CYBERFINGER
-	cf::WivrnDriver cyberfinger; // before the controllers, which point into it
+	cf::WivrnDriver cyberfinger{true}; // route left pink to the headset's menu
+	stream_tab headset_tab = stream_tab::hidden; // network thread
 #endif
 
 	wivrn_hmd hmd;
