@@ -39,4 +39,8 @@ struct application
 };
 
 std::unordered_map<std::string, application> list_applications();
+#ifdef _WIN32
+std::string application_catalog_json();
+std::filesystem::path steam_executable();
+#endif
 } // namespace wivrn

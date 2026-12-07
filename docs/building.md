@@ -53,18 +53,29 @@ Start `build-win/server/wivrn-dashboard.exe` to launch the server. **Enable pair
 displays a PIN for a new headset. **Show console** displays the server log and retains
 errors after the session exits. Closing the dashboard stops the server it launched.
 For a portable Quest test bundle, place `quest-lan.json` beside the dashboard.
-Use **App on connect** to choose an installed game, or **Choose in headset** to
-pick from the Applications menu after connecting. WiVRn discovers Unity and
+Use **App on connect** to choose a startup game or select **Choose in headset**
+to connect without starting one. With a headset connected, select a row and
+click **Launch**, or double-click the row. In the VR overlay, open **Start**
+to launch from the same library.
+
+Use **Add app…** to save a name, executable path and optional launch arguments.
+Select an existing app and click **Edit…** to change its settings. Both launchers
+use the saved arguments on the next launch. Reopen **Start** in VR to see changes
+to the list. Entries are saved in `%LOCALAPPDATA%\WiVRn\apps`. The dashboard
+imports the previous **Browse…** entry, including its arguments. Both selectors
+use local Steam or registered artwork when available, or the executable icon.
+
+WiVRn discovers Unity and
 Unreal games with recognizable OpenXR installations in the local Steam libraries.
 It also reads SteamVR's VR game list and registered application manifests,
 including non-Steam shortcuts. It prefers a detected native OpenXR executable,
 honors the arguments and working directory of registered executables, and passes
-Steam VR launch URLs to Steam. OpenVR games require an OpenVR-to-OpenXR runtime
+Steam VR launch URLs to Steam. When a Steam URL entry has custom arguments,
+WiVRn starts it through Steam with those arguments. OpenVR games require an OpenVR-to-OpenXR runtime
 to stream through WiVRn. A Steam-launched game uses Steam's runtime environment.
-**Browse…** accepts another native OpenXR executable and optional launch arguments.
 Directly launched executables inherit this server's OpenXR runtime.
-The dashboard remembers the selection. A change during a session applies on
-the next connection. **Server configuration** uses the configured application,
+The dashboard remembers the startup selection for the next connection.
+**Server configuration** uses the configured application,
 and **HelloXR (test)** is available if the sample is installed beside the dashboard.
 
 The **Video encoder** list shows the H.264, HEVC and AV1 encoders that produce a

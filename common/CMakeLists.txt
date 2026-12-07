@@ -37,9 +37,9 @@ if (WIVRN_BUILD_DASHBOARD OR WIVRN_BUILD_SERVER)
         utils/xdg_icon_lookup.cpp
     )
     if (WIN32)
-        target_sources(wivrn-common-server PRIVATE application_win32.cpp utils/load_icon_stub.cpp)
+        target_sources(wivrn-common-server PRIVATE application_win32.cpp utils/load_icon_win32.cpp)
         target_link_libraries(wivrn-common-server
-            PRIVATE nlohmann_json::nlohmann_json Boost::iostreams advapi32
+            PRIVATE nlohmann_json::nlohmann_json Boost::iostreams advapi32 gdiplus shell32 user32 ole32
             PUBLIC wivrn-common-base)
     else()
         target_sources(wivrn-common-server PRIVATE application.cpp utils/load_icon.cpp)

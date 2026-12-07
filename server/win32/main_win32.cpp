@@ -242,10 +242,21 @@ public:
 		{
 			std::cerr << "Requesting Steam VR launch: " << registration->exec << std::endl;
 			auto uri = widen(registration->exec);
+			std::wstring parameters;
+			if (!registration->launch_arguments.empty())
+			{
+				auto begin = std::string_view("steam://launch/").size();
+				auto id = registration->exec.substr(begin, registration->exec.find('/', begin) - begin);
+				if (id.empty() || id.find_first_not_of("0123456789") != id.npos)
+					throw std::runtime_error("Invalid Steam app ID");
+				parameters = L"-applaunch " + widen(id) + L" " + widen(registration->launch_arguments);
+				uri = steam_executable().wstring();
+			}
 			SHELLEXECUTEINFOW info{.cbSize = sizeof(SHELLEXECUTEINFOW)};
 			info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
 			info.lpVerb = L"open";
 			info.lpFile = uri.c_str();
+			info.lpParameters = parameters.empty() ? nullptr : parameters.c_str();
 			info.nShow = SW_SHOWNORMAL;
 			if (!ShellExecuteExW(&info))
 				throw std::system_error(GetLastError(), std::system_category(), "Steam VR launch");
@@ -379,6 +390,8 @@ struct session_launcher
 {
 	std::mutex mutex;
 	std::optional<session_application> current;
+	std::atomic<bool> ready{false};
+	std::atomic<bool> connected{true};
 
 	void start(const std::vector<std::string> & args, const application * registration = nullptr)
 	{
@@ -435,10 +448,13 @@ void main_loop_thread(std::stop_token stop, session_launcher & launcher)
 			                   },
 			                   [](const from_headset::stream_tab_changed &) {},
 			                   [&](const from_monado::headset_connected &) {
+				                   launcher.connected = true;
 				                   std::cerr << "Headset connected" << std::endl;
+				                   if (launcher.ready) std::cerr << "App launcher ready" << std::endl;
 				                   inhibitor.emplace();
 			                   },
 			                   [&](const from_monado::headset_disconnected &) {
+				                   launcher.connected = false;
 				                   std::cerr << "Headset disconnected, waiting for it to come back" << std::endl;
 				                   inhibitor.reset();
 			                   },
@@ -482,23 +498,47 @@ int run_session(session_options options)
 	// The dashboard owns this pipe. Closing it requests the same shutdown as Ctrl+C,
 	// including when the dashboard itself exits during a handshake or session.
 	std::atomic<int> pairing_request = 0;
+	session_launcher launcher;
 	std::jthread controls;
 	if (options.dashboard)
 	{
 		controls = std::jthread([&](std::stop_token stop) {
 			auto input = GetStdHandle(STD_INPUT_HANDLE);
+			std::string line;
 			while (not stop.stop_requested())
 			{
 				DWORD waiting = 0, count = 0;
-				char command;
+				char buffer[512];
 				if (not PeekNamedPipe(input, nullptr, 0, nullptr, &waiting, nullptr) or
-				    (waiting and not ReadFile(input, &command, 1, &count, nullptr)))
+				    (waiting and not ReadFile(input, buffer, sizeof(buffer), &count, nullptr)))
 				{
 					console_ctrl_handler(CTRL_BREAK_EVENT);
 					return;
 				}
-				if (count and (command == 'P' or command == 'D'))
-					pairing_request = command;
+				for (DWORD i = 0; i < count; ++i)
+				{
+					char c = buffer[i];
+					if (c == '\r') continue;
+					if (line.empty() && (c == 'P' || c == 'D'))
+						pairing_request = c;
+					else if (c != '\n')
+					{
+						if (line.size() < 1024) line += c;
+					}
+					else
+					{
+						if (line.starts_with("launch ") && line.size() < 1024)
+						{
+							try
+							{
+								if (!launcher.ready || !launcher.connected) throw std::runtime_error("Connect a headset first");
+								launcher.start_id(line.substr(7));
+							}
+							catch (const std::exception & e) { std::cerr << "Failed to start application: " << e.what() << std::endl; }
+						}
+						line.clear();
+					}
+				}
 				if (not waiting)
 					std::this_thread::sleep_for(50ms);
 			}
@@ -511,7 +551,6 @@ int run_session(session_options options)
 	auto [main_side, monado_side] = loopback_datagram_pair();
 	wivrn_ipc_socket_main_loop.emplace(std::move(main_side));
 	wivrn_ipc_socket_monado.emplace(std::move(monado_side));
-	session_launcher launcher;
 	std::jthread main_loop{main_loop_thread, std::ref(launcher)};
 
 	std::unique_ptr<TCPListener> listener;
@@ -611,6 +650,8 @@ int run_session(session_options options)
 		{
 			std::cerr << "Failed to start application: " << e.what() << std::endl;
 		}
+		launcher.ready = true;
+		std::cerr << "App launcher ready" << std::endl;
 	};
 	ipc_server_main_info server_info{
 	        .udgci = {
@@ -730,6 +771,7 @@ int main(int argc, char * argv[])
 	std::string startup_app;
 	app.add_option("--startup-app", startup_app, "installed application ID to launch on connection, or none for the headset launcher");
 	auto list_apps = app.add_flag("--list-applications", "list installed OpenXR application IDs and titles");
+	auto catalog = app.add_flag("--application-catalog", "print the Windows launcher catalogue as JSON");
 	app.add_option("-f", config_file, "configuration file")->option_text("FILE")->check(CLI::ExistingFile);
 	auto version_flag = app.add_flag("--version")->description("print version and exit");
 	auto list_encoders = app.add_flag("--list-amf-encoders")->description("probe AMD hardware codecs with a test encode on each adapter");
@@ -747,6 +789,12 @@ int main(int argc, char * argv[])
 	app.add_option("command", command, "same as --application, with its own arguments: wivrn-server [options] -- app.exe args...");
 
 	CLI11_PARSE(app, argc, argv);
+
+	if (*catalog)
+	{
+		std::cout << application_catalog_json() << '\n';
+		return 0;
+	}
 
 	if (*list_apps)
 	{

@@ -122,6 +122,13 @@ void add_registration(catalog & apps, const fs::path & manifest, const json & en
 	}
 	else
 		return;
+	auto image = entry.value("image_path", std::string{});
+	if (!image.empty() && image.find("://") == image.npos)
+	{
+		auto file = manifest.parent_path() / fs::u8path(image);
+		if (fs::is_regular_file(file))
+			app.icon_path = file;
+	}
 	apps.emplace(std::move(id), std::move(app));
 }
 
@@ -160,26 +167,65 @@ void add_steamvr_apps(catalog & apps, const fs::path & steam)
 		}
 	}
 }
+void load_app_edits(catalog & apps)
+{
+	const auto local = _wgetenv(L"LOCALAPPDATA");
+	if (!local) return;
+	std::error_code ec;
+	for (const auto & entry : fs::directory_iterator(fs::path(local) / L"WiVRn/apps", ec))
+	{
+		if (entry.path().extension() != L".json") continue;
+		try
+		{
+			const auto id = utf8(entry.path().stem());
+			const auto saved = read_json(entry.path());
+			auto it = apps.find(id);
+			if (!saved.is_object() || (it == apps.end() && !id.starts_with("custom."))) continue;
+			application app = it == apps.end() ? application{} : it->second;
+			const auto exe = saved.value("exec", app.exec);
+			if (exe != app.exec || app.exec.empty())
+			{
+				const auto file = fs::u8path(exe);
+				if (!file.is_absolute() || _wcsicmp(file.extension().c_str(), L".exe")) continue;
+				app.path.reset();
+				if (!app.icon_path || _wcsicmp(app.icon_path->extension().c_str(), L".exe") == 0)
+					app.icon_path = file;
+			}
+			app.exec = exe;
+			app.name[""] = saved.value("name", app.name[""]);
+			if (app.name[""].empty() || app.exec.empty()) continue;
+			app.launch_arguments = saved.value("arguments", app.launch_arguments);
+			apps.insert_or_assign(id, std::move(app));
+		}
+		catch (const std::exception & e) { std::cerr << "Skipping " << entry.path() << ": " << e.what() << '\n'; }
+	}
+}
 } // namespace
+
+fs::path steam_executable()
+{
+	auto root = steam_root();
+	if (root.empty()) throw std::runtime_error("Steam installation not found");
+	return root / L"Steam.exe";
+}
 
 std::unordered_map<std::string, application> list_applications()
 {
 	std::unordered_map<std::string, application> apps;
 	auto steam = steam_root();
-	if (steam.empty())
+	std::set<fs::path> libraries;
+	if (!steam.empty())
 	{
-		add_steamvr_apps(apps, steam);
-		return apps;
+		libraries.insert(steam / L"steamapps");
+		try
+		{
+			vdf::root folders(steam / L"steamapps/libraryfolders.vdf");
+			for (const auto & record : std::get<std::vector<vdf::keyvalue>>(folders.value))
+				if (std::holds_alternative<std::vector<vdf::keyvalue>>(record.value))
+					libraries.insert(fs::u8path(field(record, "path")) / L"steamapps");
+		}
+		catch (const std::exception & e) { std::cerr << e.what() << '\n'; }
 	}
-	std::set<fs::path> libraries{steam / L"steamapps"};
-	try
-	{
-		vdf::root folders(steam / L"steamapps/libraryfolders.vdf");
-		for (const auto & record : std::get<std::vector<vdf::keyvalue>>(folders.value))
-			if (std::holds_alternative<std::vector<vdf::keyvalue>>(record.value))
-				libraries.insert(fs::u8path(field(record, "path")) / L"steamapps");
-	}
-	catch (const std::exception & e) { std::cerr << e.what() << '\n'; }
 
 	for (const auto & library : libraries)
 	{
@@ -208,6 +254,38 @@ std::unordered_map<std::string, application> list_applications()
 		}
 	}
 	add_steamvr_apps(apps, steam);
+	std::error_code ec;
+	for (auto & [id, app] : apps)
+	{
+		if (app.icon_path) continue;
+		if (!steam.empty() && id.find_first_not_of("0123456789") == id.npos)
+		{
+			auto cache = steam / L"appcache/librarycache" / fs::u8path(id);
+			for (auto name : {L"header.jpg", L"library_600x900.jpg", L"logo.png"})
+				if (fs::is_regular_file(cache / name, ec)) { app.icon_path = cache / name; break; }
+		}
+		if (!app.icon_path && !app.exec.starts_with("steam://")) app.icon_path = fs::u8path(app.exec);
+		if (!app.icon_path && !steam.empty()) app.icon_path = steam / L"Steam.exe";
+	}
+	wchar_t self[32768];
+	DWORD length = GetModuleFileNameW(nullptr, self, std::size(self));
+	if (length && length < std::size(self))
+	{
+		auto sample = fs::path(self).parent_path() / L"hello_xr.exe";
+		if (fs::is_regular_file(sample, ec))
+			apps.emplace("hello", application{.name = {{"", "HelloXR (test)"}}, .exec = utf8(sample),
+			                                  .icon_path = sample, .launch_arguments = "-g D3D11"});
+	}
+	load_app_edits(apps);
 	return apps;
+}
+
+std::string application_catalog_json()
+{
+	auto result = json::array();
+	for (const auto & [id, app] : list_applications())
+		result.push_back({{"id", id}, {"name", app.name.at("")}, {"exec", app.exec},
+		                  {"arguments", app.launch_arguments}, {"icon", app.icon_path ? utf8(*app.icon_path) : ""}});
+	return result.dump();
 }
 }

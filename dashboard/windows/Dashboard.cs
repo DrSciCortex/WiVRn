@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -19,10 +20,16 @@ internal sealed class Dashboard : Form
     readonly List<string> encoderKeys = new List<string>();
     readonly ComboBox apps = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
     readonly List<string> appKeys = new List<string>();
-    readonly Button browse = new Button { Text = "Browse…", AutoSize = true };
-    readonly string appPreference = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WiVRn", "dashboard-app.txt");
-    string customExe = "", customArgs = "";
-    readonly string preference = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WiVRn", "dashboard-encoder.txt");
+    readonly ListView library = new ListView { View = View.Details, Dock = DockStyle.Fill, FullRowSelect = true,
+        MultiSelect = false, HideSelection = false };
+    readonly ImageList icons = new ImageList { ImageSize = new Size(32, 32), ColorDepth = ColorDepth.Depth32Bit };
+    readonly Button launch = new Button { Text = "Launch", AutoSize = true, Enabled = false };
+    readonly Button edit = new Button { Text = "Edit…", AutoSize = true, Enabled = false };
+    readonly Button add = new Button { Text = "Add app…", AutoSize = true, Enabled = false };
+    List<LauncherApp> catalog = new List<LauncherApp>();
+    bool launcherReady;
+    readonly string appPreference = Path.Combine(AppLibrary.SettingsDirectory, "dashboard-app.txt");
+    readonly string preference = Path.Combine(AppLibrary.SettingsDirectory, "dashboard-encoder.txt");
     bool ready, restart, resumePairing;
     readonly Button run = new Button { AutoSize = true, Text = "Start server" };
     readonly Button pair = new Button { AutoSize = true, Text = "Enable pairing", Enabled = false };
@@ -34,7 +41,8 @@ internal sealed class Dashboard : Form
     Process server;
     bool listening, pairing, stopping, closing, expanded;
     string error;
-    int expandedHeight = 480;
+    int expandedHeight = 720;
+    int collapsedHeight = 520;
 
     Dashboard()
     {
@@ -42,11 +50,13 @@ internal sealed class Dashboard : Form
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = SystemFonts.MessageBoxFont;
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(510, 300);
-        Size = new Size(650, 300);
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 6 };
+        MinimumSize = new Size(580, 440);
+        Size = new Size(740, collapsedHeight);
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 8 };
         for (int i = 0; i < 5; i++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
         status.Font = new Font(Font.FontFamily, 16, FontStyle.Bold);
         status.MaximumSize = new Size(590, 0);
         pin.Font = new Font(Font.FontFamily, 12, FontStyle.Bold);
@@ -65,12 +75,25 @@ internal sealed class Dashboard : Form
         options.SetColumnSpan(encoders, 2);
         options.Controls.Add(new Label { Text = "App on connect", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
         options.Controls.Add(apps, 1, 1);
-        options.Controls.Add(browse, 2, 1);
-        browse.Click += delegate { ChooseExecutable(); };
+        options.SetColumnSpan(apps, 2);
         apps.SelectionChangeCommitted += delegate { SaveApp(); };
-        apps.Enabled = browse.Enabled = false;
+        apps.Enabled = false;
         layout.Controls.Add(options, 0, 4);
-        layout.Controls.Add(console, 0, 5);
+        library.SmallImageList = icons;
+        library.Columns.Add("Application", 210);
+        library.Columns.Add("Launch arguments", 170);
+        library.Columns.Add("Launch path", 285);
+        library.SelectedIndexChanged += delegate { UpdateButtons(); };
+        library.DoubleClick += delegate { LaunchSelected(); };
+        layout.Controls.Add(library, 0, 5);
+        var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        actions.Controls.AddRange(new Control[] { launch, add, edit });
+        launch.Click += delegate { LaunchSelected(); };
+        add.Click += delegate { EditApp(null); };
+        edit.Click += delegate { if (SelectedApp != null) EditApp(SelectedApp); };
+        layout.Controls.Add(actions, 0, 6);
+        layout.Controls.Add(console, 0, 7);
+        FormClosed += delegate { icons.Dispose(); };
         Controls.Add(layout);
         console.Visible = false;
         run.Click += delegate { if (server == null) StartServer(); else StopServer(); };
@@ -112,12 +135,19 @@ internal sealed class Dashboard : Form
             try { if (File.Exists(preference)) selected = Math.Max(0, encoderKeys.IndexOf(File.ReadAllText(preference).Trim())); }
             catch (IOException ex) { Append(ex.Message); }
             encoders.SelectedIndex = selected;
-            string[] installed = new string[0];
-            try { installed = await Task.Run(() => ReadServerList("--list-applications")); }
-            catch (Exception ex) { if (!IsDisposed) Append("Application discovery: " + ex.Message); }
-            if (IsDisposed || closing) return;
-            LoadApps(installed);
-            apps.Enabled = browse.Enabled = true;
+            try {
+                string json = await Task.Run(() => ReadServerOutput("--application-catalog"));
+                if (IsDisposed || closing) return;
+                catalog = AppLibrary.Parse(json);
+                string key = LoadAppPreference();
+                ShowApps(key, key);
+                apps.Enabled = add.Enabled = true;
+            } catch (Exception ex) {
+                if (IsDisposed || closing) return;
+                Append("Application discovery: " + ex.Message);
+                ShowApps("config", null);
+                ShowConsole(true);
+            }
             ready = run.Enabled = true;
             StartServer();
         };
@@ -132,9 +162,10 @@ internal sealed class Dashboard : Form
     void ShowConsole(bool show)
     {
         if (show == expanded) return;
-        if (!show) expandedHeight = Height;
+        if (show) collapsedHeight = Height; else expandedHeight = Height;
+        ((TableLayoutPanel)console.Parent).RowStyles[7].Height = show ? 180 : 0;
         expanded = console.Visible = show;
-        Height = show ? Math.Max(expandedHeight, 400) : MinimumSize.Height;
+        Height = show ? Math.Max(expandedHeight, collapsedHeight + 180) : collapsedHeight;
         logs.Text = show ? "Hide console" : "Show console";
     }
 
@@ -158,69 +189,107 @@ internal sealed class Dashboard : Form
         apps.Items.Add(label);
     }
 
-    void LoadApps(string[] installed)
+    string LoadAppPreference()
     {
-        AddApp("none", "Choose in headset");
-        var titles = new List<KeyValuePair<string, string>>();
-        foreach (string line in installed) {
-            var fields = line.TrimEnd('\r').Split('\t');
-            if (fields.Length == 2 && Regex.IsMatch(fields[0], @"\A(?:[0-9]+|vr\.[A-Za-z0-9._-]+)\z"))
-                titles.Add(new KeyValuePair<string, string>(fields[0], fields[1]));
-        }
-        titles.Sort((left, right) => StringComparer.CurrentCultureIgnoreCase.Compare(left.Value, right.Value));
-        foreach (var app in titles) AddApp(app.Key, app.Value);
-        if (File.Exists(Path.Combine(folder, "hello_xr.exe"))) AddApp("hello", "HelloXR (test)");
-        AddApp("config", "Server configuration");
-        string key = File.Exists(Path.Combine(folder, "quest-lan.json")) ? "none" : "config";
-        try {
-            if (File.Exists(appPreference)) {
-                var saved = File.ReadAllLines(appPreference);
-                if (saved.Length > 0) key = saved[0];
-                if (saved.Length >= 3 && File.Exists(saved[1])) {
-                    customExe = saved[1];
-                    customArgs = saved[2];
-                    AddApp("custom", Path.GetFileName(customExe));
+        string fallback = File.Exists(Path.Combine(folder, "quest-lan.json")) ? "none" : "config";
+        if (!File.Exists(appPreference)) return fallback;
+        string[] saved = File.ReadAllLines(appPreference);
+        if (saved.Length == 0) return fallback;
+        string key = saved[0];
+        if (saved.Length >= 3 && File.Exists(saved[1])) {
+            var old = catalog.Find(a => String.Equals(a.exec, saved[1], StringComparison.OrdinalIgnoreCase));
+            // A Steam URL entry can represent the same installed game as the old Browse selection.
+            if (old == null) {
+                for (var dir = Directory.GetParent(saved[1]); dir != null && dir.Parent != null; dir = dir.Parent) {
+                    if (!String.Equals(dir.Parent.Name, "common", StringComparison.OrdinalIgnoreCase) || dir.Parent.Parent == null) continue;
+                    old = catalog.Find(a => {
+                        if (!Regex.IsMatch(a.id, @"^\d+$") || !a.exec.StartsWith("steam://")) return false;
+                        var manifest = Path.Combine(dir.Parent.Parent.FullName, "appmanifest_" + a.id + ".acf");
+                        return File.Exists(manifest) && Regex.IsMatch(File.ReadAllText(manifest),
+                            @"""installdir""\s+""" + Regex.Escape(dir.Name) + @"""", RegexOptions.IgnoreCase);
+                    });
+                    break;
                 }
             }
-        } catch (IOException ex) { Append(ex.Message); }
-        apps.SelectedIndex = Math.Max(0, appKeys.IndexOf(key));
+            var entry = new LauncherApp { id = old == null ? "custom.legacy" : old.id,
+                name = old == null ? Path.GetFileNameWithoutExtension(saved[1]) : old.name,
+                exec = saved[1], arguments = saved[2], icon = old == null ? saved[1] : old.icon };
+            AppLibrary.Save(entry, old);
+            catalog.RemoveAll(a => a.id == entry.id);
+            catalog.Add(entry);
+            if (key == "custom") key = entry.id;
+            File.WriteAllLines(appPreference, new[] { key });
+        }
+        return key;
+    }
+
+    LauncherApp SelectedApp { get { return library.SelectedItems.Count == 1 ? (LauncherApp)library.SelectedItems[0].Tag : null; } }
+
+    void ShowApps(string startup, string selection)
+    {
+        catalog.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.name, b.name));
+        library.BeginUpdate();
+        apps.BeginUpdate();
+        library.Items.Clear(); icons.Images.Clear(); apps.Items.Clear(); appKeys.Clear();
+        AddApp("none", "Choose in headset");
+        foreach (var app in catalog) {
+            using (var image = AppLibrary.Thumbnail(app)) {
+                // Materialize the image list handle before disposing the source bitmap.
+                var handle = icons.Handle;
+                icons.Images.Add(app.id, image);
+            }
+            AddApp(app.id, app.name);
+            var row = new ListViewItem(new[] {app.name, app.arguments, app.exec}) { Tag = app, ImageKey = app.id };
+            library.Items.Add(row);
+            if (app.id == selection) { row.Selected = row.Focused = true; row.EnsureVisible(); }
+        }
+        AddApp("config", "Server configuration");
+        apps.SelectedIndex = Math.Max(0, appKeys.IndexOf(startup));
+        apps.EndUpdate(); library.EndUpdate();
+        UpdateButtons();
     }
 
     void SaveApp()
     {
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(appPreference));
-            File.WriteAllLines(appPreference, new[] { appKeys[apps.SelectedIndex], customExe, customArgs });
+            File.WriteAllLines(appPreference, new[] { appKeys[apps.SelectedIndex] });
         } catch (Exception ex) { Append(ex.Message); }
         Append("App on next connection: " + apps.Text);
         RestartListener();
     }
 
-    void ChooseExecutable()
+    void EditApp(LauncherApp old)
     {
-        using (var picker = new OpenFileDialog { Filter = "Windows applications (*.exe)|*.exe", Title = "Select an OpenXR application" }) {
-            if (picker.ShowDialog(this) != DialogResult.OK) return;
-            using (var dialog = new Form { Text = Path.GetFileName(picker.FileName), ClientSize = new Size(430, 104),
-                    StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false }) {
-                var args = new TextBox { Left = 12, Top = 30, Width = 406, Text = customExe == picker.FileName ? customArgs : "" };
-                var ok = new Button { Text = "Select", Left = 258, Top = 66, DialogResult = DialogResult.OK };
-                var cancel = new Button { Text = "Cancel", Left = 342, Top = 66, DialogResult = DialogResult.Cancel };
-                dialog.Controls.AddRange(new Control[] { new Label { Text = "Launch arguments (optional)", AutoSize = true, Left = 12, Top = 8 }, args, ok, cancel });
-                dialog.AcceptButton = ok;
-                dialog.CancelButton = cancel;
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                customExe = picker.FileName;
-                customArgs = args.Text;
-            }
-        }
-        int index = appKeys.IndexOf("custom");
-        if (index < 0) { index = appKeys.Count; AddApp("custom", Path.GetFileName(customExe)); }
-        else apps.Items[index] = Path.GetFileName(customExe);
-        apps.SelectedIndex = index;
-        SaveApp();
+        var app = AppLibrary.Edit(this, old);
+        if (app == null) return;
+        try {
+            AppLibrary.Save(app, old);
+            catalog.RemoveAll(a => a.id == app.id);
+            catalog.Add(app);
+            ShowApps(appKeys[apps.SelectedIndex], app.id);
+        } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not save application"); }
     }
 
-    string[] ReadServerList(string option)
+    void UpdateButtons()
+    {
+        edit.Enabled = SelectedApp != null;
+        launch.Enabled = launcherReady && !stopping && server != null && SelectedApp != null;
+    }
+
+    void LaunchSelected()
+    {
+        if (!launch.Enabled || SelectedApp == null) return;
+        try {
+            server.StandardInput.WriteLine("launch " + SelectedApp.id);
+            server.StandardInput.Flush();
+            Append("Launch requested: " + SelectedApp.name);
+        } catch (Exception ex) { Append(ex.Message); }
+    }
+
+    string[] ReadServerList(string option) { return ReadServerOutput(option).Split('\n'); }
+
+    string ReadServerOutput(string option)
     {
         var info = new ProcessStartInfo(Path.Combine(folder, "wivrn-server.exe"), option) {
             WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
@@ -233,7 +302,7 @@ internal sealed class Dashboard : Form
                 throw new TimeoutException(option + " timed out.");
             }
             if (probe.ExitCode != 0) throw new IOException(option + " exited with code " + probe.ExitCode);
-            return output.GetAwaiter().GetResult().Split('\n');
+            return output.GetAwaiter().GetResult();
         }
     }
 
@@ -272,6 +341,11 @@ internal sealed class Dashboard : Form
                 try { server.StandardInput.WriteLine("P"); server.StandardInput.Flush(); }
                 catch (IOException ex) { Append(ex.Message); }
             }
+        } else if (line == "App launcher ready") {
+            launcherReady = true;
+            UpdateButtons();
+        } else if (line == "Close the running application before launching another.") {
+            status.Text = line;
         } else if (code.Success) {
             pin.Text = "Pairing PIN   " + code.Groups[1].Value;
             SetPairing(true);
@@ -284,6 +358,7 @@ internal sealed class Dashboard : Form
         } else if (line.StartsWith("Headset: ")) {
             status.Text = "Connected to " + line.Substring(9);
         } else if (line.StartsWith("Headset disconnected")) {
+            launcherReady = false; UpdateButtons();
             status.Text = "Waiting for headset to reconnect";
         } else if (line.StartsWith("Client connection failed:") || line.StartsWith("Cannot listen on ") ||
                    line.StartsWith("Failed to start application:") || line == "Incorrect PIN" ||
@@ -306,9 +381,7 @@ internal sealed class Dashboard : Form
         if (File.Exists(Path.Combine(folder, "quest-lan.json")))
             args += " -f \"quest-lan.json\"";
         string app = appKeys[apps.SelectedIndex];
-        if (app == "hello") args += " -- \"" + Path.Combine(folder, "hello_xr.exe") + "\" -g D3D11";
-        else if (app == "custom") args += " -- \"" + customExe + "\" " + customArgs;
-        else if (app != "config") args += " --startup-app " + app;
+        if (app != "config") args += " --startup-app " + app;
         Append("App on connect: " + apps.Text);
         var child = new Process { StartInfo = new ProcessStartInfo(Path.Combine(folder, "wivrn-server.exe"), args) {
             WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
@@ -349,6 +422,7 @@ internal sealed class Dashboard : Form
     {
         if (stopping || server == null) return;
         stopping = true;
+        launcherReady = false; UpdateButtons();
         run.Enabled = false;
         SetPairing(false);
         status.Text = "Stopping server…";
@@ -368,6 +442,7 @@ internal sealed class Dashboard : Form
         int result = child.ExitCode;
         child.Dispose();
         server = null;
+        launcherReady = false; UpdateButtons();
         listening = false;
         SetPairing(false);
         Append("Server exited (" + result + ")");
