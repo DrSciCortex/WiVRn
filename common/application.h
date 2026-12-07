@@ -33,7 +33,14 @@ struct application
 	std::string exec;
 	std::optional<std::filesystem::path> icon_path;
 	std::optional<std::string> path;
+#ifdef _WIN32
+	std::string launch_arguments; // original Windows command-line tail from the VR manifest
+#endif
 };
 
 std::unordered_map<std::string, application> list_applications();
+#ifdef _WIN32
+std::string application_catalog_json();
+std::filesystem::path steam_executable();
+#endif
 } // namespace wivrn

@@ -46,12 +46,16 @@ class video_encoder;
 class compositor : public comp_base
 {
 public:
-	struct image
+	struct stream_image
 	{
-		std::atomic<bool> busy = false;
 		image_allocation image;
 		vk::raii::ImageView view_y;
 		vk::raii::ImageView view_cbcr;
+	};
+	struct image
+	{
+		std::atomic<bool> busy = false;
+		std::array<stream_image, 3> streams;
 		to_headset::video_stream_data_shard::view_info_t view_info{};
 		uint64_t frame_index;
 	};
@@ -188,8 +192,7 @@ public:
 	void set_framerate(float hz);
 
 	void set_bitrate(uint32_t);
-	void update_tracking(const from_headset::tracking &);
-	void update_foveation_center_override(const from_headset::override_foveation_center &);
+	void update_foveation(const from_headset::foveation &);
 
 	void resume();
 

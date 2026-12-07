@@ -230,7 +230,7 @@ void video_encoder_x264::present_image(vk::Image y_cbcr, vk::SemaphoreSubmitInfo
 		        .subresourceRange = {.aspectMask = vk::ImageAspectFlagBits::eColor,
 		                             .baseMipLevel = 0,
 		                             .levelCount = 1,
-		                             .baseArrayLayer = stream_idx,
+		                             .baseArrayLayer = 0,
 		                             .layerCount = 1},
 		};
 		cmd.pipelineBarrier2({
@@ -247,7 +247,7 @@ void video_encoder_x264::present_image(vk::Image y_cbcr, vk::SemaphoreSubmitInfo
 	                .bufferRowLength = chroma_width * 2,
 	                .imageSubresource = {
 	                        .aspectMask = vk::ImageAspectFlagBits::ePlane0,
-	                        .baseArrayLayer = stream_idx,
+	                        .baseArrayLayer = 0,
 	                        .layerCount = 1,
 	                },
 	                .imageExtent = {
@@ -263,7 +263,7 @@ void video_encoder_x264::present_image(vk::Image y_cbcr, vk::SemaphoreSubmitInfo
 	                .bufferRowLength = chroma_width,
 	                .imageSubresource = {
 	                        .aspectMask = vk::ImageAspectFlagBits::ePlane1,
-	                        .baseArrayLayer = stream_idx,
+	                        .baseArrayLayer = 0,
 	                        .layerCount = 1,
 	                },
 	                .imageExtent = {
@@ -313,7 +313,7 @@ std::optional<video_encoder::data> video_encoder_x264::encode(uint8_t slot, uint
 		x264_encoder_reconfig(enc, &param);
 		idr->reset();
 	}
-	auto frame_type = idr_handler.get_type(frame_index);
+	auto frame_type = idr_handler.get_type(frame_index, stream_idx);
 	int num_nal;
 	x264_nal_t * nal;
 	auto & pic = in[slot].pic;

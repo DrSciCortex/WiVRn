@@ -107,7 +107,7 @@ int main(int argc, char * argv[])
 	app.add_option("--port", config.port, "WiVRn server port");
 	app.add_option("--pin", config.pin, "pairing PIN shown by the server");
 	app.add_option("--key", config.key_file, "private key file of this headset (created if missing)");
-	app.add_option("--codec", codec, "raw, h264 or h265")->check(CLI::IsMember({"raw", "h264", "h265"}));
+	app.add_option("--codec", codec, "raw, h264, h265 or av1")->check(CLI::IsMember({"raw", "h264", "h265", "av1"}));
 	app.add_option("--size", size, "per-eye resolution, WxH (default 1024x1024)");
 	app.add_option("--refresh", config.preferred_refresh_rate, "preferred refresh rate");
 	app.add_option("--trackers", config.body_trackers, "number of body trackers (0-8)");
@@ -126,6 +126,8 @@ int main(int argc, char * argv[])
 		config.codecs = {wivrn::h264};
 	else if (codec == "h265")
 		config.codecs = {wivrn::h265};
+	else if (codec == "av1")
+		config.codecs = {wivrn::av1};
 	else
 		config.codecs = {wivrn::raw};
 	if (not size.empty())

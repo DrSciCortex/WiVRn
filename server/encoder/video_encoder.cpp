@@ -39,10 +39,14 @@
 #include "video_encoder_x264.h"
 #endif
 #if WIVRN_USE_VULKAN_ENCODE
+#include "video_encoder_vulkan_av1.h"
 #include "video_encoder_vulkan_h264.h"
 #include "video_encoder_vulkan_h265.h"
 #endif
 #include "video_encoder_raw.h"
+#ifdef _WIN32
+#include "video_encoder_amf.h"
+#endif
 
 namespace wivrn
 {
@@ -108,6 +112,10 @@ std::unique_ptr<video_encoder> video_encoder::create(
 {
 	using namespace std::string_literals;
 	std::unique_ptr<video_encoder> res;
+#ifdef _WIN32
+	if (settings.encoder_name == "amf")
+		res = std::make_unique<video_encoder_amf>(wivrn_vk, settings, stream_idx);
+#endif
 	if (settings.encoder_name == encoder_vulkan)
 	{
 #if WIVRN_USE_VULKAN_ENCODE
@@ -120,7 +128,8 @@ std::unique_ptr<video_encoder> video_encoder::create(
 				res = video_encoder_vulkan_h265::create(wivrn_vk, settings, stream_idx);
 				break;
 			case video_codec::av1:
-				throw std::runtime_error("av1 not supported for vulkan video encode");
+				res = video_encoder_vulkan_av1::create(wivrn_vk, settings, stream_idx);
+				break;
 			case video_codec::raw:
 				throw std::runtime_error("raw codec only supported on raw encoder");
 		}
@@ -239,7 +248,7 @@ void video_encoder::present_image(vk::Image y_cbcr, vk::SemaphoreSubmitInfo info
 	// Wait for encoder to be done
 	present_slot = (present_slot + 1) % num_slots;
 	state[present_slot].wait(busy);
-	if (idr->should_skip(frame_index))
+	if (idr->should_skip(frame_index, stream_idx))
 	{
 		state[present_slot] = skip;
 		return;
@@ -324,7 +333,12 @@ void video_encoder::SendData(std::span<uint8_t> data, bool end_of_frame, bool co
 		if (next == end)
 		{
 			if (end_of_frame)
-				shard.timing_info = timing_info;
+			{
+				if (serialized_size(timing_info) + std::distance(begin, next) <= max_payload_size)
+					shard.timing_info = timing_info;
+				else
+					--next;
+			}
 		}
 		shard.payload = {begin, next};
 		try

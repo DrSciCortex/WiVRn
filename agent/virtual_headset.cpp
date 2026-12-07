@@ -561,10 +561,6 @@ struct virtual_headset::impl
 			info.speaker = {{.num_channels = config.speaker_channels, .sample_rate = config.audio_sample_rate}};
 		if (config.microphone)
 			info.microphone = {{.num_channels = config.microphone_channels, .sample_rate = config.audio_sample_rate}};
-		float h = std::tan(config.fov_horizontal_deg * float(M_PI) / 360.f);
-		float v = std::tan(config.fov_vertical_deg * float(M_PI) / 360.f);
-		for (auto & fov: info.fov)
-			fov = {.angleLeft = -std::atan(h), .angleRight = std::atan(h), .angleUp = std::atan(v), .angleDown = -std::atan(v)};
 		info.hand_tracking = config.hand_tracking;
 		info.eye_gaze = config.eye_gaze;
 		info.palm_pose = false;
@@ -577,10 +573,10 @@ struct virtual_headset::impl
 		{
 			auto supported = video_decoder::supported_codecs();
 			if (std::ranges::contains(supported, codec))
-				info.supported_codecs.push_back(codec);
+				info.supported_codecs.push_back({codec, false});
 		}
 		if (info.supported_codecs.empty())
-			info.supported_codecs = {raw};
+			info.supported_codecs = {{raw, false}};
 		info.system_name = config.name;
 		info.language = "en";
 		info.country = "CA";

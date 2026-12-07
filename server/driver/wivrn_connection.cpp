@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <chrono>
 #include <regex>
+#include <format>
 #include <variant>
 
 using namespace std::chrono_literals;
@@ -168,7 +169,7 @@ void wivrn::wivrn_connection::init(std::stop_token stop_token, std::function<voi
 		control.send(to_headset::crypto_handshake{
 		        .state = to_headset::crypto_handshake::crypto_state::incompatible_version,
 		});
-		throw std::runtime_error("Incompatible protocol version");
+		throw std::runtime_error(std::format("Incompatible protocol version (headset {:016x}, server {:016x})", crypto_handshake.protocol_version, wivrn::protocol_version));
 	}
 
 	crypto::key headset_key = crypto::key::from_public_key(crypto_handshake.public_key);

@@ -32,8 +32,10 @@
  */
 
 #include "audio/audio_wasapi.h"
+#include "application.h"
 #include "driver/configuration.h"
 #include "driver/wivrn_connection.h"
+#include "encoder/video_encoder_amf.h"
 #include "exit_codes.h"
 #include "ipc_server_cb.h"
 #include "protocol_version.h"
@@ -58,6 +60,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <stop_token>
@@ -231,10 +234,34 @@ class session_application
 	HANDLE process = nullptr;
 
 public:
-	session_application(const std::vector<std::string> & args)
+	session_application(const std::vector<std::string> & args, const application * registration)
 	{
 		if (args.empty())
 			return;
+		if (registration && registration->exec.starts_with("steam://launch/"))
+		{
+			std::cerr << "Requesting Steam VR launch: " << registration->exec << std::endl;
+			auto uri = widen(registration->exec);
+			std::wstring parameters;
+			if (!registration->launch_arguments.empty())
+			{
+				auto begin = std::string_view("steam://launch/").size();
+				auto id = registration->exec.substr(begin, registration->exec.find('/', begin) - begin);
+				if (id.empty() || id.find_first_not_of("0123456789") != id.npos)
+					throw std::runtime_error("Invalid Steam app ID");
+				parameters = L"-applaunch " + widen(id) + L" " + widen(registration->launch_arguments);
+				uri = steam_executable().wstring();
+			}
+			SHELLEXECUTEINFOW info{.cbSize = sizeof(SHELLEXECUTEINFOW)};
+			info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+			info.lpVerb = L"open";
+			info.lpFile = uri.c_str();
+			info.lpParameters = parameters.empty() ? nullptr : parameters.c_str();
+			info.nShow = SW_SHOWNORMAL;
+			if (!ShellExecuteExW(&info))
+				throw std::system_error(GetLastError(), std::system_category(), "Steam VR launch");
+			return; // Steam owns the game's process and lifetime.
+		}
 
 		std::string command_line;
 		for (const auto & arg: args)
@@ -243,6 +270,8 @@ public:
 				command_line += ' ';
 			command_line += quote_argument(arg);
 		}
+		if (registration && !registration->launch_arguments.empty())
+			command_line += ' ' + registration->launch_arguments;
 
 		std::vector<std::pair<std::wstring, std::wstring>> env{
 		        {L"XR_RUNTIME_JSON", runtime_manifest().wstring()},
@@ -261,6 +290,8 @@ public:
 
 		std::filesystem::path exe = widen(args.front());
 		std::wstring working_dir = exe.has_parent_path() ? exe.parent_path().wstring() : std::wstring{};
+		if (registration && registration->path)
+			working_dir = widen(*registration->path);
 		std::wstring wcommand_line = widen(command_line);
 
 		STARTUPINFOW si{.cb = sizeof(STARTUPINFOW)};
@@ -294,6 +325,12 @@ public:
 
 	session_application(const session_application &) = delete;
 	session_application & operator=(const session_application &) = delete;
+
+	bool running() const
+	{
+		JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
+		return job && (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof(info), nullptr) || info.ActiveProcesses != 0);
+	}
 
 	~session_application()
 	{
@@ -349,8 +386,37 @@ void log_headset_info(const from_headset::headset_info_packet & info)
 		std::cerr << "    microphone " << int(info.microphone->num_channels) << " ch @ " << info.microphone->sample_rate << " Hz" << std::endl;
 }
 
-// Plays the role of the Linux main loop inside the session process
-void main_loop_thread(std::stop_token stop)
+struct session_launcher
+{
+	std::mutex mutex;
+	std::optional<session_application> current;
+	std::atomic<bool> ready{false};
+	std::atomic<bool> connected{true};
+
+	void start(const std::vector<std::string> & args, const application * registration = nullptr)
+	{
+		std::lock_guard lock(mutex);
+		if (current && current->running())
+		{
+			std::cerr << "Close the running application before launching another." << std::endl;
+			return;
+		}
+		current.emplace(args, registration);
+	}
+
+	void start_id(const std::string & id)
+	{
+		// Only accept an ID from the local catalogue over the headset connection.
+		auto apps = list_applications();
+		auto it = apps.find(id);
+		if (it == apps.end())
+			throw std::runtime_error("Application is no longer installed or available");
+		start({it->second.exec}, &it->second);
+	}
+};
+
+// Handles headset requests and notifications from the compositor.
+void main_loop_thread(std::stop_token stop, session_launcher & launcher)
 {
 	std::optional<sleep_inhibitor> inhibitor;
 	while (not stop.stop_requested())
@@ -376,16 +442,19 @@ void main_loop_thread(std::stop_token stop)
 				                   std::cerr << "Headset settings changed: bitrate " << settings.bitrate_bps
 				                             << " bps, preferred refresh rate " << settings.preferred_refresh_rate << std::endl;
 			                   },
-			                   [](const from_headset::start_app & request) {
-				                   std::cerr << "Headset asked to start application " << request.app_id
-				                             << ": launching from the headset is not supported on Windows yet" << std::endl;
+			                   [&](const from_headset::start_app & request) {
+				                   try { launcher.start_id(request.app_id); }
+				                   catch (const std::exception & e) { std::cerr << "Failed to start application: " << e.what() << std::endl; }
 			                   },
 			                   [](const from_headset::stream_tab_changed &) {},
 			                   [&](const from_monado::headset_connected &) {
+				                   launcher.connected = true;
 				                   std::cerr << "Headset connected" << std::endl;
+				                   if (launcher.ready) std::cerr << "App launcher ready" << std::endl;
 				                   inhibitor.emplace();
 			                   },
 			                   [&](const from_monado::headset_disconnected &) {
+				                   launcher.connected = false;
 				                   std::cerr << "Headset disconnected, waiting for it to come back" << std::endl;
 				                   inhibitor.reset();
 			                   },
@@ -408,7 +477,9 @@ struct session_options
 	wivrn_connection::encryption_state enc_state = wivrn_connection::encryption_state::enabled;
 	std::string pin;
 	std::vector<std::string> application;
+	std::string startup_app;
 	bool debug_gui = false;
+	bool dashboard = false;
 };
 
 std::string random_pin()
@@ -424,6 +495,55 @@ std::string random_pin()
 int run_session(session_options options)
 {
 	auto config = configuration();
+	// The dashboard owns this pipe. Closing it requests the same shutdown as Ctrl+C,
+	// including when the dashboard itself exits during a handshake or session.
+	std::atomic<int> pairing_request = 0;
+	session_launcher launcher;
+	std::jthread controls;
+	if (options.dashboard)
+	{
+		controls = std::jthread([&](std::stop_token stop) {
+			auto input = GetStdHandle(STD_INPUT_HANDLE);
+			std::string line;
+			while (not stop.stop_requested())
+			{
+				DWORD waiting = 0, count = 0;
+				char buffer[512];
+				if (not PeekNamedPipe(input, nullptr, 0, nullptr, &waiting, nullptr) or
+				    (waiting and not ReadFile(input, buffer, sizeof(buffer), &count, nullptr)))
+				{
+					console_ctrl_handler(CTRL_BREAK_EVENT);
+					return;
+				}
+				for (DWORD i = 0; i < count; ++i)
+				{
+					char c = buffer[i];
+					if (c == '\r') continue;
+					if (line.empty() && (c == 'P' || c == 'D'))
+						pairing_request = c;
+					else if (c != '\n')
+					{
+						if (line.size() < 1024) line += c;
+					}
+					else
+					{
+						if (line.starts_with("launch ") && line.size() < 1024)
+						{
+							try
+							{
+								if (!launcher.ready || !launcher.connected) throw std::runtime_error("Connect a headset first");
+								launcher.start_id(line.substr(7));
+							}
+							catch (const std::exception & e) { std::cerr << "Failed to start application: " << e.what() << std::endl; }
+						}
+						line.clear();
+					}
+				}
+				if (not waiting)
+					std::this_thread::sleep_for(50ms);
+			}
+		});
+	}
 
 	if (not getenv("XRT_LOG"))
 		_putenv_s("XRT_LOG", "info");
@@ -431,7 +551,7 @@ int run_session(session_options options)
 	auto [main_side, monado_side] = loopback_datagram_pair();
 	wivrn_ipc_socket_main_loop.emplace(std::move(main_side));
 	wivrn_ipc_socket_monado.emplace(std::move(monado_side));
-	std::jthread main_loop{main_loop_thread};
+	std::jthread main_loop{main_loop_thread, std::ref(launcher)};
 
 	std::unique_ptr<TCPListener> listener;
 	try
@@ -465,6 +585,22 @@ int run_session(session_options options)
 		if (quitting)
 			return session_quit_requested;
 
+		if (auto request = pairing_request.exchange(0))
+		{
+			if (request == 'P')
+			{
+				options.enc_state = wivrn_connection::encryption_state::pairing;
+				options.pin = random_pin();
+				std::cerr << "To pair a new headset use PIN code: " << options.pin << std::endl;
+			}
+			else
+			{
+				options.enc_state = wivrn_connection::encryption_state::enabled;
+				options.pin.clear();
+				std::cerr << "Pairing disabled" << std::endl;
+			}
+		}
+
 		pollfd fd{};
 		fd.fd = listener->get_fd();
 		fd.events = POLLIN;
@@ -496,20 +632,26 @@ int run_session(session_options options)
 	}
 	std::cerr << "Client connected" << std::endl;
 
-	std::optional<session_application> application;
 	auto app_args = options.application.empty() ? config.application : options.application;
 	wivrn::ipc_server_cb server_cb;
 	// Start the application only once the IPC server accepts clients, so that its OpenXR runtime finds the pipe
 	server_cb.on_ready = [&] {
 		try
 		{
-			if (not app_args.empty())
-				application.emplace(app_args);
+			if (!options.startup_app.empty())
+			{
+				if (options.startup_app != "none")
+					launcher.start_id(options.startup_app);
+			}
+			else if (!app_args.empty())
+				launcher.start(app_args);
 		}
 		catch (std::exception & e)
 		{
 			std::cerr << "Failed to start application: " << e.what() << std::endl;
 		}
+		launcher.ready = true;
+		std::cerr << "App launcher ready" << std::endl;
 	};
 	ipc_server_main_info server_info{
 	        .udgci = {
@@ -535,7 +677,6 @@ int run_session(session_options options)
 		ret = session_failed;
 	}
 	session_running = false;
-	application.reset();
 
 	std::cerr << "Session ended" << std::endl;
 	if (quitting)
@@ -627,12 +768,18 @@ int main(int argc, char * argv[])
 	std::string pin;
 	std::vector<std::string> application;
 	std::vector<std::string> command;
+	std::string startup_app;
+	app.add_option("--startup-app", startup_app, "installed application ID to launch on connection, or none for the headset launcher");
+	auto list_apps = app.add_flag("--list-applications", "list installed OpenXR application IDs and titles");
+	auto catalog = app.add_flag("--application-catalog", "print the Windows launcher catalogue as JSON");
 	app.add_option("-f", config_file, "configuration file")->option_text("FILE")->check(CLI::ExistingFile);
 	auto version_flag = app.add_flag("--version")->description("print version and exit");
+	auto list_encoders = app.add_flag("--list-amf-encoders")->description("probe AMD hardware codecs with a test encode on each adapter");
 	auto no_encrypt = app.add_flag("--no-encrypt")->description("disable encryption (only for trusted local connections)");
 	auto pairing = app.add_flag("--pairing")->description("accept a new headset (pairing), even if headsets are already known");
 	app.add_option("--pin", pin, "pairing PIN to use instead of a random one (6 digits)");
 	auto single_session = app.add_flag("--single-session")->description("serve one headset session, then exit");
+	auto dashboard = app.add_flag("--dashboard-control")->needs(single_session)->description("accept pairing commands from a dashboard pipe and stop on EOF");
 	auto print_runtime = app.add_flag("--print-runtime-manifest")->description("print the OpenXR runtime manifest path and exit");
 #if WIVRN_FEATURE_DEBUG_GUI
 	auto debug_gui = app.add_flag("--debug-gui")->description("show the debug GUI")->group("Debug");
@@ -642,6 +789,31 @@ int main(int argc, char * argv[])
 	app.add_option("command", command, "same as --application, with its own arguments: wivrn-server [options] -- app.exe args...");
 
 	CLI11_PARSE(app, argc, argv);
+
+	if (*catalog)
+	{
+		std::cout << application_catalog_json() << '\n';
+		return 0;
+	}
+
+	if (*list_apps)
+	{
+		for (const auto & [id, item] : list_applications())
+		{
+			auto title = item.name.at("");
+			std::replace_if(title.begin(), title.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
+			std::cout << id << '\t' << title << '\n';
+		}
+		return 0;
+	}
+
+	if (*list_encoders)
+	{
+		for (const auto & adapter : probe_amf_encoders())
+			for (auto codec : adapter.codecs)
+				std::cout << "AMD-AMF\t" << adapter.id << '\t' << adapter.name << '\t' << magic_enum::enum_name(codec) << '\n';
+		return 0;
+	}
 
 	if (*version_flag)
 	{
@@ -667,13 +839,15 @@ int main(int argc, char * argv[])
 	}
 
 	session_options options;
+	options.dashboard = bool(*dashboard);
 	options.application = application.empty() ? command : application;
+	options.startup_app = std::move(startup_app);
 #if WIVRN_FEATURE_DEBUG_GUI
 	options.debug_gui = bool(*debug_gui);
 #endif
 	if (*no_encrypt)
 		options.enc_state = wivrn_connection::encryption_state::disabled;
-	else if (*pairing or known_keys().empty())
+	else if (*pairing or (not options.dashboard and known_keys().empty()))
 		options.enc_state = wivrn_connection::encryption_state::pairing;
 
 	if (options.enc_state == wivrn_connection::encryption_state::pairing)

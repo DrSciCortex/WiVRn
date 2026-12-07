@@ -124,12 +124,21 @@ wivrn::wivrn_session::wivrn_session(std::unique_ptr<wivrn_connection> connection
 		static_roles.face = &hmd;
 
 	roles.left = left_controller_index = static_xdev_count++;
-	static_roles.hand_tracking.unobstructed.left = static_xdevs[left_controller_index] = &left_controller;
+	static_roles.hand_tracking.conforming.left =
+	        static_roles.hand_tracking.unobstructed.left =
+	                static_xdevs[left_controller_index] = &left_controller;
 	static_xdevs[left_hand_interaction_index = static_xdev_count++] = &left_hand_interaction;
 
 	roles.right = right_controller_index = static_xdev_count++;
-	static_roles.hand_tracking.unobstructed.right = static_xdevs[right_controller_index] = &right_controller;
+	static_roles.hand_tracking.conforming.right =
+	        static_roles.hand_tracking.unobstructed.right =
+	                static_xdevs[right_controller_index] = &right_controller;
 	static_xdevs[right_hand_interaction_index = static_xdev_count++] = &right_hand_interaction;
+
+#ifdef WIVRN_FEATURE_CYBERFINGER
+	left_controller.set_cyberfinger(&cyberfinger.GetHand(0));
+	right_controller.set_cyberfinger(&cyberfinger.GetHand(1));
+#endif
 
 	// Expose a gamepad forwarded from the headset as a native OpenXR device (/user/gamepad).
 	// Always present; inactive until the headset reports a connected gamepad.
@@ -141,7 +150,6 @@ wivrn::wivrn_session::wivrn_session(std::unique_ptr<wivrn_connection> connection
 #if WIVRN_FEATURE_STEAMVR_LIGHTHOUSE
 
 	auto use_steamvr_lh = conf.use_steamvr_lh || std::getenv("WIVRN_USE_STEAMVR_LH");
-	xrt_system_devices * lhdevs = NULL;
 
 	if (use_steamvr_lh)
 	{
@@ -155,33 +163,34 @@ wivrn::wivrn_session::wivrn_session(std::unique_ptr<wivrn_connection> connection
 		U_LOG_W("Disregard lighthousedb / chaperone related error messages from the lighthouse driver. These are irrelevant in case of WiVRn.");
 		U_LOG_W("If getting a SIGSEGV right after this, you are likely using an unsupported SteamVR version!");
 		U_LOG_W("=====================");
-		if (steamvr_lh_create_devices(nullptr, &lhdevs) == XRT_SUCCESS)
+		int original_count = static_xdev_count;
+		if (steamvr_lh_create_devices(nullptr, this) == XRT_SUCCESS)
 		{
-			for (int i = 0; i < lhdevs->static_xdev_count; i++)
+			for (int i = original_count; i < static_xdev_count; i++)
 			{
-				auto lhdev = lhdevs->static_xdevs[i];
+				auto lhdev = static_xdevs[i];
 				switch (lhdev->device_type)
 				{
 					case XRT_DEVICE_TYPE_LEFT_HAND_CONTROLLER:
-						roles.left = static_xdev_count;
+						roles.left = i;
 						static_roles.hand_tracking.unobstructed.left = nullptr;
 						static_roles.hand_tracking.conforming.left = lhdev;
 						break;
 					case XRT_DEVICE_TYPE_RIGHT_HAND_CONTROLLER:
-						roles.right = static_xdev_count;
+						roles.right = i;
 						static_roles.hand_tracking.unobstructed.right = nullptr;
 						static_roles.hand_tracking.conforming.right = lhdev;
 						break;
 					case XRT_DEVICE_TYPE_ANY_HAND_CONTROLLER:
 						if (roles.left == left_controller_index)
 						{
-							roles.left = static_xdev_count;
+							roles.left = i;
 							static_roles.hand_tracking.unobstructed.left = nullptr;
 							static_roles.hand_tracking.conforming.left = lhdev;
 						}
 						else if (roles.right == right_controller_index)
 						{
-							roles.right = static_xdev_count;
+							roles.right = i;
 							static_roles.hand_tracking.unobstructed.right = nullptr;
 							static_roles.hand_tracking.conforming.right = lhdev;
 						}
@@ -189,7 +198,6 @@ wivrn::wivrn_session::wivrn_session(std::unique_ptr<wivrn_connection> connection
 					default:
 						break;
 				}
-				static_xdevs[static_xdev_count++] = lhdev;
 			}
 		}
 	}
@@ -328,6 +336,9 @@ xrt_result_t wivrn::wivrn_session::create_session(std::unique_ptr<wivrn_connecti
 	}
 	self->system_compositor = *out_xsysc;
 
+	struct xrt_pose t_stage_local = XRT_POSE_IDENTITY;
+	t_stage_local.position.y = 1.6;
+
 	t_builder_create_space_overseer_legacy(
 	        &self->xrt_system.broadcast,
 	        &self->hmd,
@@ -338,6 +349,7 @@ xrt_result_t wivrn::wivrn_session::create_session(std::unique_ptr<wivrn_connecti
 	        self->static_xdevs,
 	        self->static_xdev_count,
 	        false,
+	        &t_stage_local,
 	        false,
 	        out_xspovrs);
 	self->space_overseer = *out_xspovrs;
@@ -368,7 +380,6 @@ void wivrn_session::start(ipc_server * server)
 	assert(not net_thread.joinable());
 	mnd_ipc_server = server;
 	net_thread = std::jthread([this](auto stop_token) { return run_net(stop_token); });
-	resume_session();
 }
 
 void wivrn_session::stop()
@@ -467,7 +478,7 @@ void wivrn_session::resume_session()
 
 	worker_thread = std::jthread([this](std::stop_token stop) { return run_worker(stop); });
 	update_client_states(true, true);
-	hmd.update_presence(false, os_monotonic_get_ns());
+	hmd.update_presence(true, os_monotonic_get_ns());
 }
 
 clock_offset wivrn_session::get_offset()
@@ -572,6 +583,8 @@ static xrt_device_name get_name(interaction_profile profile)
 			return XRT_DEVICE_SAMSUNG_ODYSSEY_CONTROLLER;
 		case interaction_profile::valve_index_controller:
 			return XRT_DEVICE_INDEX_CONTROLLER;
+		case interaction_profile::valve_frame_controller_valve:
+			return XRT_DEVICE_FRAME_CONTROLLER;
 	}
 	throw std::runtime_error("invalid interaction profile id " + std::to_string(int(profile)));
 }
@@ -586,8 +599,37 @@ void wivrn_session::operator()(const from_headset::tracking & tracking)
 			uinput_handler->destroy_gamepad();
 	}
 
-	auto left = (roles.left == -1 || roles.left == left_controller_index || roles.left == left_hand_interaction_index) ? get_name(tracking.interaction_profiles[0]) : XRT_DEVICE_INVALID;
-	auto right = (roles.right == -1 || roles.right == right_controller_index || roles.right == right_hand_interaction_index) ? get_name(tracking.interaction_profiles[1]) : XRT_DEVICE_INVALID;
+	auto hand_profile = [&](int hand, int role, int controller, int hand_interaction) {
+		if (role != -1 and role != controller and role != hand_interaction)
+			return XRT_DEVICE_INVALID;
+		auto profile = get_name(tracking.interaction_profiles[hand]);
+#ifdef WIVRN_FEATURE_CYBERFINGER
+		profile = cyberfinger.Profile(hand, profile);
+#endif
+		return profile;
+	};
+	auto left = hand_profile(0, roles.left, left_controller_index, left_hand_interaction_index);
+	auto right = hand_profile(1, roles.right, right_controller_index, right_hand_interaction_index);
+#ifdef WIVRN_FEATURE_CYBERFINGER
+	if (cyberfinger.TakeMenuOverlayPress())
+	{
+		const bool open = headset_tab == stream_tab::settings || headset_tab == stream_tab::stats ||
+		                  headset_tab == stream_tab::applications || headset_tab == stream_tab::application_launcher;
+		headset_tab = open ? stream_tab::hidden : stream_tab::settings;
+		send_control(to_headset::stream_tab_change{.tab = headset_tab});
+		U_LOG_I("CyberFinger: %s headset settings", open ? "closing" : "opening");
+	}
+	// The headset sends what applications ask for. With none asking for a hand the CyberFinger holds,
+	// ask here: the driver calibrates its IMU fusion on the hand, and its bridge shows it
+	for (int hand = 0; hand < 2; ++hand)
+	{
+		if (not cyberfinger.KeepTracking(hand))
+			continue;
+		const XrTime now = os_monotonic_get_ns();
+		add_tracking_request(hand ? device_id::RIGHT_GRIP : device_id::LEFT_GRIP, now + 20'000'000, 0, now);
+		add_tracking_request(hand ? device_id::RIGHT_HAND : device_id::LEFT_HAND, now + 20'000'000, 0, now);
+	}
+#endif
 	if (left != roles.left_profile or right != roles.right_profile)
 	{
 		U_LOG_I("Updating interaction profiles: from \n"
@@ -668,7 +710,6 @@ void wivrn_session::operator()(const from_headset::tracking & tracking)
 
 	if (eye_tracker)
 		eye_tracker->update_tracking(tracking, offset);
-	compositor.update_tracking(tracking);
 
 	if (android_face_tracker)
 		android_face_tracker->update_tracking(tracking, offset);
@@ -678,9 +719,9 @@ void wivrn_session::operator()(const from_headset::tracking & tracking)
 		htc_face_tracker->update_tracking(tracking, offset);
 }
 
-void wivrn_session::operator()(from_headset::override_foveation_center && foveation_center)
+void wivrn_session::operator()(const from_headset::foveation & packet)
 {
-	compositor.update_foveation_center_override(foveation_center);
+	compositor.update_foveation(packet);
 }
 
 void wivrn_session::operator()(from_headset::derived_pose && derived)
@@ -816,6 +857,12 @@ void wivrn_session::operator()(from_headset::feedback && feedback)
 void wivrn_session::operator()(from_headset::battery && battery)
 {
 	hmd.update_battery(battery);
+	left_controller.update_battery(battery);
+	left_hand_interaction.update_battery(battery);
+	right_controller.update_battery(battery);
+	right_hand_interaction.update_battery(battery);
+	if (gamepad_device)
+		gamepad_device->set_battery(battery);
 }
 
 void wivrn_session::operator()(from_headset::visibility_mask_changed && mask)
@@ -828,6 +875,10 @@ void wivrn_session::operator()(from_headset::visibility_mask_changed && mask)
 	        },
 	};
 	auto result = xrt_session_event_sink_push(&xrt_system.broadcast, &event);
+	if (result != XRT_SUCCESS)
+	{
+		U_LOG_W("failed to push visibility mask changed event");
+	}
 }
 
 void wivrn_session::operator()(from_headset::session_state_changed && event)
@@ -875,6 +926,9 @@ void wivrn_session::operator()(from_headset::refresh_rate_changed && event)
 
 void wivrn_session::operator()(from_headset::stream_tab_changed && event)
 {
+#ifdef WIVRN_FEATURE_CYBERFINGER
+	headset_tab = event.tab;
+#endif
 	send_to_main(std::move(event));
 }
 
@@ -1055,6 +1109,7 @@ struct refresh_rate_adjuster
 
 void wivrn_session::run_net(std::stop_token stop)
 {
+	resume_session();
 	while (not stop.stop_requested())
 	{
 		try
@@ -1228,14 +1283,6 @@ std::pair<bool, std::optional<std::string>> wivrn_session::validate_headset_info
 		// only allow connecting from the "same" headset
 		refuse |= prev_info.system_name != info.system_name;
 
-		for (uint32_t i = 0; i < 2; i++)
-		{
-			refuse |= prev_info.fov[i].angleDown != info.fov[i].angleDown;
-			refuse |= prev_info.fov[i].angleUp != info.fov[i].angleUp;
-			refuse |= prev_info.fov[i].angleRight != info.fov[i].angleRight;
-			refuse |= prev_info.fov[i].angleLeft != info.fov[i].angleLeft;
-		}
-
 		refuse |= prev_info.palm_pose != info.palm_pose;
 		refuse |= prev_info.user_presence != info.user_presence;
 		refuse |= prev_info.passthrough != info.passthrough;
@@ -1327,8 +1374,7 @@ void wivrn_session::stop_application(std::optional<uint32_t> id, int64_t timeout
 	scoped_lock lock(mnd_ipc_server->global_state.lock);
 	for (auto & t: mnd_ipc_server->threads)
 	{
-		// Monado doesn't set state to IPC_THREAD_RUNNING
-		if (t.state != IPC_THREAD_STARTING)
+		if (t.state == IPC_THREAD_READY || t.state == IPC_THREAD_STOPPING)
 			continue;
 
 		uint32_t client_id = t.ics.client_state.id;

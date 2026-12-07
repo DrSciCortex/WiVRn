@@ -2,6 +2,7 @@ set(U_GIT_TAG_CPP "${CMAKE_BINARY_DIR}/u_git_tag.cpp")
 
 set(XRT_BUILD_DRIVER_ARDUINO            OFF)
 set(XRT_BUILD_DRIVER_BLUBUR_S1          OFF)
+set(XRT_BUILD_DRIVER_CONTACTGLOVE       OFF)
 set(XRT_BUILD_DRIVER_DAYDREAM           OFF)
 set(XRT_BUILD_DRIVER_EUROC              OFF)
 set(XRT_BUILD_DRIVER_HDK                OFF)
@@ -12,6 +13,7 @@ set(XRT_BUILD_DRIVER_OPENGLOVES         OFF)
 set(XRT_BUILD_DRIVER_PSMV               OFF)
 set(XRT_BUILD_DRIVER_PSSENSE            OFF)
 set(XRT_BUILD_DRIVER_PSVR               OFF)
+set(XRT_BUILD_DRIVER_PSVR2              OFF)
 set(XRT_BUILD_DRIVER_QWERTY             OFF)
 set(XRT_BUILD_DRIVER_REMOTE             OFF)
 set(XRT_BUILD_DRIVER_RIFT               OFF)
@@ -21,6 +23,7 @@ set(XRT_BUILD_DRIVER_SIMULATED          OFF)
 set(XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE ${WIVRN_FEATURE_STEAMVR_LIGHTHOUSE})
 set(XRT_BUILD_DRIVER_SOLARXR            ${WIVRN_FEATURE_SOLARXR})
 set(XRT_BUILD_DRIVER_TWRAP              OFF)
+set(XRT_BUILD_DRIVER_UVC                OFF)
 set(XRT_BUILD_DRIVER_VF                 OFF)
 set(XRT_BUILD_DRIVER_VIVE               OFF)
 set(XRT_BUILD_DRIVER_WMR                OFF)
@@ -49,8 +52,13 @@ set(XRT_FEATURE_OPENXR_INTERACTION_VIVE_FOCUS3   ON)
 set(XRT_FEATURE_OPENXR_INTERACTION_TOUCH_PRO     ON)
 set(XRT_FEATURE_OPENXR_INTERACTION_TOUCH_PLUS    ON)
 set(XRT_FEATURE_OPENXR_LAYER_COLOR_SCALE_BIAS    ON)
-set(XRT_FEATURE_OPENXR_LAYER_DEPTH              OFF)
+if(WIN32)
+    set(XRT_FEATURE_OPENXR_LAYER_DEPTH ON)
+else()
+    set(XRT_FEATURE_OPENXR_LAYER_DEPTH OFF)
+endif()
 set(XRT_FEATURE_OPENXR_VARJO_QUAD_VIEWS         OFF)
+set(XRT_FEATURE_OPENXR_SPACE_UNBOUNDED          OFF)
 
 set(XRT_HAVE_BLUETOOTH               OFF)
 set(XRT_HAVE_GST                     OFF)
@@ -134,8 +142,17 @@ if (WIVRN_BUILD_SERVER)
 			utils/gpu_timestamp_pool.cpp
 		)
 	if(WIN32)
+		enable_language(RC)
+		set(icon_dir "${CMAKE_CURRENT_SOURCE_DIR}/../images")
+		target_include_directories(wivrn-server PRIVATE "$<$<COMPILE_LANGUAGE:RC>:${icon_dir}>")
+		set_source_files_properties(win32/server.rc PROPERTIES OBJECT_DEPENDS "${icon_dir}/wivrn.ico")
+		find_path(AMF_INCLUDE_DIR AMF/core/Factory.h REQUIRED)
+		target_include_directories(wivrn-server SYSTEM PRIVATE ${AMF_INCLUDE_DIR})
+		target_sources(wivrn-server PRIVATE encoder/video_encoder_amf.cpp)
+		target_link_libraries(wivrn-server PRIVATE dxgi d3d11)
 		# Windows replacements for fork(), glib, avahi, logind, uinput and pipewire
 		target_sources(wivrn-server PRIVATE
+			win32/server.rc
 			win32/main_win32.cpp
 			win32/platform_win32.cpp
 			driver/wivrn_uinput_win32.cpp
@@ -156,6 +173,21 @@ if (WIVRN_BUILD_SERVER)
 	endif()
 
 	target_compile_features(wivrn-server PRIVATE cxx_std_20)
+	set(WIVRN_CYBERFINGER_DIR "" CACHE PATH "CyberFinger_SteamVR checkout for CyberFinger hand tracking and input")
+	if (WIVRN_CYBERFINGER_DIR)
+		set(cf_driver "${WIVRN_CYBERFINGER_DIR}/bridge_linux/wivrn/driver")
+		set(cf_shared "${WIVRN_CYBERFINGER_DIR}/src")
+		target_sources(wivrn-server PRIVATE
+			"${cf_driver}/CfConfig.cpp"
+			"${cf_driver}/CfDriver.cpp"
+			"${cf_driver}/CfHand.cpp"
+			"${cf_driver}/CfWivrn.cpp"
+			"${cf_shared}/SkeletonSynth.cpp"
+			"${cf_shared}/StudioLink.cpp"
+		)
+		target_include_directories(wivrn-server PRIVATE "${cf_driver}" "${cf_shared}")
+		target_compile_definitions(wivrn-server PRIVATE WIVRN_FEATURE_CYBERFINGER CF_NO_OPENVR)
+	endif()
 	target_compile_definitions(wivrn-server PRIVATE VULKAN_HPP_NO_CONSTRUCTORS)
 
 	target_include_directories(wivrn-server SYSTEM PRIVATE ${monado_SOURCE_DIR}/src/xrt/compositor/)
@@ -194,6 +226,7 @@ if (WIVRN_BUILD_SERVER)
 	if(WIVRN_USE_VULKAN_ENCODE)
 		target_sources(wivrn-server PRIVATE
 			encoder/video_encoder_vulkan.cpp
+			encoder/video_encoder_vulkan_av1.cpp
 			encoder/video_encoder_vulkan_h264.cpp
 			encoder/video_encoder_vulkan_h265.cpp
 			)

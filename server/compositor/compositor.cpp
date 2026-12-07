@@ -63,6 +63,7 @@ static auto renderdoc()
 #endif
 
 DEBUG_GET_ONCE_LOG_OPTION(log, "XRT_COMPOSITOR_LOG", U_LOGGING_INFO)
+DEBUG_GET_ONCE_BOOL_OPTION(preview_scene_depth, "WIVRN_PREVIEW_SCENE_DEPTH", false)
 
 namespace details
 {
@@ -122,7 +123,7 @@ std::array<wivrn::compositor::image, 2> make_images(wivrn::vk_bundle & vk, vk::C
 	                        .depth = 1,
 	                },
 	                .mipLevels = 1,
-	                .arrayLayers = 3, // left, right then alpha
+	                .arrayLayers = 1,
 	                .samples = vk::SampleCountFlagBits::e1,
 	                .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferSrc,
 	        },
@@ -144,7 +145,8 @@ std::array<wivrn::compositor::image, 2> make_images(wivrn::vk_bundle & vk, vk::C
 	}
 #endif
 
-	auto make_image = [&](int i) {
+	auto make_stream = [&](int slot, int stream) {
+		image_info.get().extent.height = encoders[stream].height;
 		vk::ImageViewUsageCreateInfo usage{
 		        .usage = vk::ImageUsageFlagBits::eStorage,
 		};
@@ -152,17 +154,17 @@ std::array<wivrn::compositor::image, 2> make_images(wivrn::vk_bundle & vk, vk::C
 		        vk.device,
 		        image_info.get(),
 		        VmaAllocationCreateInfo{.usage = VMA_MEMORY_USAGE_AUTO},
-		        std::format("compositor YCbCr image {}", i),
+		        std::format("compositor YCbCr image {} stream {}", slot, stream),
 		};
 		vk::Image vk_image = image; // copy-init: unambiguous with MSVC
-		return wivrn::compositor::image{
+		return wivrn::compositor::stream_image{
 		        .image{std::move(image)},
 		        .view_y{
 		                vk.device,
 		                {
 		                        .pNext = &usage,
 		                        .image = vk_image,
-		                        .viewType = vk::ImageViewType::e2DArray,
+		                        .viewType = vk::ImageViewType::e2D,
 		                        .format = formats[0],
 		                        .subresourceRange = {
 		                                .aspectMask = vk::ImageAspectFlagBits::ePlane0,
@@ -176,7 +178,7 @@ std::array<wivrn::compositor::image, 2> make_images(wivrn::vk_bundle & vk, vk::C
 		                {
 		                        .pNext = &usage,
 		                        .image = vk_image,
-		                        .viewType = vk::ImageViewType::e2DArray,
+		                        .viewType = vk::ImageViewType::e2D,
 		                        .format = formats[1],
 		                        .subresourceRange = {
 		                                .aspectMask = vk::ImageAspectFlagBits::ePlane1,
@@ -187,6 +189,9 @@ std::array<wivrn::compositor::image, 2> make_images(wivrn::vk_bundle & vk, vk::C
 		        }};
 	};
 
+	auto make_image = [&](int slot) {
+		return wivrn::compositor::image{.streams = {make_stream(slot, 0), make_stream(slot, 1), make_stream(slot, 2)}};
+	};
 	return {make_image(0), make_image(1)};
 }
 
@@ -320,8 +325,9 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 	std::array<vk::ImageView, 2> src;
 	std::array<xrt_rect, 2> src_rect;
 	std::array<xrt_fov, 2> src_fov;
+	std::array<wivrn::foveation::depth_preview_eye, 2> depth{};
 
-	beman::inplace_vector::inplace_vector<vk::ImageMemoryBarrier2, 3> image_barriers;
+	beman::inplace_vector::inplace_vector<vk::ImageMemoryBarrier2, 4> image_barriers;
 
 	// Check if we can pass a layer directly to foveation
 	if (layer_accum.layer_count == 1 and
@@ -329,6 +335,12 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 	     layer_accum.layers[0].data.type == XRT_LAYER_PROJECTION_DEPTH))
 	{
 		const auto & layer = layer_accum.layers[0];
+		bool preview = layer.data.type == XRT_LAYER_PROJECTION_DEPTH && debug_get_bool_option_preview_scene_depth();
+		for (int eye = 0; preview && eye < 2; ++eye)
+		{
+			const auto & d = layer.data.depth.d[eye];
+			preview = d.max_depth > d.min_depth && d.near_z > 0 && d.far_z > 0 && d.near_z != d.far_z;
+		}
 		for (int view = 0; view < 2; ++view)
 		{
 			const auto & data = (layer.data.type == XRT_LAYER_PROJECTION ? layer.data.proj.v : layer.data.depth.v)[view];
@@ -337,6 +349,18 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 			        layer.data.flags,
 			        data.sub.array_index);
 			src_rect[view] = data.sub.rect;
+			if (preview)
+			{
+				const auto & d = layer.data.depth.d[view];
+				auto sc = reinterpret_cast<struct comp_swapchain *>(comp_layer_get_depth_swapchain(&layer, view));
+				src[view] = sc->images[d.sub.image_index].views.alpha[d.sub.array_index];
+				const auto & c = data.sub.rect;
+				const auto & z = d.sub.rect;
+				const float sx = float(z.extent.w) / c.extent.w;
+				const float sy = float(z.extent.h) / c.extent.h;
+				depth[view] = {d.min_depth, d.max_depth, 1.f / d.near_z, 1.f / d.far_z,
+				               sx, sy, z.offset.w - c.offset.w * sx, z.offset.h - c.offset.h * sy};
+			}
 			src_fov[view] = data.fov;
 			flip_y = layer.data.flip_y;
 			view_info.pose[view] = xrt_cast(data.pose);
@@ -347,7 +371,7 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 	{
 		// no fast-path, squash layers
 		std::array<xrt_pose, 2> poses;
-		const auto extent = images[0].image.info().extent;
+		const auto extent = images[0].streams[0].image.info().extent;
 		std::tie(poses, src_fov, src_rect) = squasher.do_layers(
 		        vk.device,
 		        cmd,
@@ -382,19 +406,22 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 		        });
 	}
 
-	image_barriers.push_back(
-	        vk::ImageMemoryBarrier2{
-	                .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
-	                .dstAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
-	                .oldLayout = vk::ImageLayout::eUndefined,
-	                .newLayout = vk::ImageLayout::eGeneral,
-	                .image = images[i].image,
-	                .subresourceRange = {
-	                        .aspectMask = vk::ImageAspectFlagBits::eColor,
-	                        .levelCount = 1,
-	                        .layerCount = images[i].image.info().arrayLayers,
-	                },
-	        });
+	for (auto & stream: images[i].streams)
+	{
+		image_barriers.push_back(
+		        vk::ImageMemoryBarrier2{
+		                .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+		                .dstAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+		                .oldLayout = vk::ImageLayout::eUndefined,
+		                .newLayout = vk::ImageLayout::eGeneral,
+		                .image = stream.image,
+		                .subresourceRange = {
+		                        .aspectMask = vk::ImageAspectFlagBits::eColor,
+		                        .levelCount = 1,
+		                        .layerCount = stream.image.info().arrayLayers,
+		                },
+		        });
+	}
 
 	cmd.pipelineBarrier2({
 	        .imageMemoryBarrierCount = uint32_t(image_barriers.size()),
@@ -404,21 +431,16 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 
 	cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *query_pool, 1);
 
-	if (session.get_info().eye_gaze)
-	{
-		auto now = os_monotonic_get_ns();
-		session.add_tracking_request(device_id::EYE_GAZE, frame.rendering.desired_present_time_ns, now, now);
-	}
 	view_info.foveation = foveation.foveate(
 	        vk.device,
 	        cmd,
-	        images[i].view_y,
-	        images[i].view_cbcr,
+	        {*images[i].streams[0].view_y, *images[i].streams[1].view_y, *images[i].streams[2].view_y},
+	        {*images[i].streams[0].view_cbcr, *images[i].streams[1].view_cbcr, *images[i].streams[2].view_cbcr},
 	        flip_y,
 	        src,
 	        src_rect,
 	        src_fov,
-	        view_info.alpha);
+	        view_info.alpha, depth);
 
 	for (auto & encoder: encoders)
 	{
@@ -444,11 +466,11 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 			                .newLayout = encoder->target_layout,
 			                .srcQueueFamilyIndex = vk.queue.family_index,
 			                .dstQueueFamilyIndex = encoder->target_queue,
-			                .image = images[i].image,
+			                .image = images[i].streams[encoder->stream_idx].image,
 			                .subresourceRange = {.aspectMask = vk::ImageAspectFlagBits::eColor,
 			                                     .baseMipLevel = 0,
 			                                     .levelCount = 1,
-			                                     .baseArrayLayer = encoder->stream_idx,
+			                                     .baseArrayLayer = 0,
 			                                     .layerCount = 1},
 			        });
 		}
@@ -489,12 +511,12 @@ xrt_result_t compositor::layer_commit(xrt_graphics_sync_handle_t sync_handle)
 		if (encoder->stream_idx == 2 and not view_info.alpha)
 			continue;
 		encoder->present_image(
-		        images[i].image,
+		        images[i].streams[encoder->stream_idx].image,
 		        sem_info,
 		        info.frame_id);
 	}
 
-	auto j = encode_request.exchange(i);
+	[[maybe_unused]] auto j = encode_request.exchange(i);
 	encode_request.notify_all();
 	assert(j == -1);
 
@@ -597,6 +619,8 @@ xrt_result_t compositor::get_view_config(
 			}
 			return XRT_SUCCESS;
 		case XRT_VIEW_TYPE_QUAD:
+		case XRT_VIEW_TYPE_INVALID:
+		case XRT_VIEW_TYPE_MAX:
 			return XRT_ERROR_UNSUPPORTED_VIEW_TYPE;
 	}
 	return XRT_ERROR_UNSUPPORTED_VIEW_TYPE;
@@ -649,8 +673,8 @@ void compositor::send_video_stream_description()
 
 {
 	to_headset::video_stream_description desc{
-	        .width = uint16_t(images[0].image.info().extent.width),
-	        .height = uint16_t(images[0].image.info().extent.height),
+	        .width = uint16_t(images[0].streams[0].image.info().extent.width),
+	        .height = uint16_t(images[0].streams[0].image.info().extent.height),
 	        .frame_rate = settings[0].fps,
 	};
 	get_display_refresh_rate(&desc.refresh_rate);
@@ -694,7 +718,7 @@ compositor::compositor(wivrn_session & session) :
         frame_rate(settings[0].fps),
         pacer(U_TIME_1S_IN_NS / frame_rate),
         squasher(vk, render_extent(session.get_info())),
-        foveation(vk, images[0].image.info().extent)
+        foveation(vk, images[0].streams[0].image.info().extent)
 {
 	struct comp_base * c_base = static_cast<struct comp_base *>(this); // Monado also has a comp_base() function that hides the class name for MSVC
 	// Ensure we can safely cast pointers
@@ -813,14 +837,9 @@ void compositor::set_framerate(float hz)
 		encoder->set_framerate(hz);
 }
 
-void compositor::update_tracking(const from_headset::tracking & tracking)
+void compositor::update_foveation(const from_headset::foveation & packet)
 {
-	foveation.update_tracking(tracking);
-}
-
-void compositor::update_foveation_center_override(const from_headset::override_foveation_center & center)
-{
-	foveation.update_foveation_center_override(center);
+	foveation.update_foveation(packet);
 }
 
 void compositor::resume()

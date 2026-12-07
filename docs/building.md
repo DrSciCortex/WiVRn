@@ -4,13 +4,13 @@
 
 ## Compile
 
-From your checkout directory, with automatic detection of encoders
+From your checkout directory
 ```bash
 cmake -B build-server . -GNinja -DWIVRN_BUILD_CLIENT=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build-server
 ```
 
-It is possible to disable specific encoders, by adding options
+By default, all encoders are enabled. It is possible to disable them at build time with the following options:
 ```
 -DWIVRN_USE_NVENC=OFF
 -DWIVRN_USE_VAAPI=OFF
@@ -18,14 +18,10 @@ It is possible to disable specific encoders, by adding options
 -DWIVRN_USE_X264=OFF
 ```
 
-Force specific audio backends
+wivrnctl is an optional tool enabled by default and the only part that requires libsystemd/libelogind.
+It can be disabled with
 ```
--DWIVRN_USE_PIPEWIRE=ON
-```
-
-Systemd service and pretty hostname support
-```
--DWIVRN_USE_SYSTEMD=ON
+-DWIVRN_USE_WIVRNCTL=OFF
 ```
 
 Lighthouse driver support for use with lighthouse-tracked devices
@@ -33,7 +29,107 @@ Lighthouse driver support for use with lighthouse-tracked devices
 -DWIVRN_FEATURE_STEAMVR_LIGHTHOUSE=ON
 ```
 
-Additionally, if your environment requires absolute paths inside the OpenXR runtime manifest, you can add `-DWIVRN_OPENXR_MANIFEST_TYPE=absolute` to the build configuration.
+For a few dependencies it is possible to select system or embedded versions, check `WIVRN_USE_SYSTEM_xxx` in case you are missing dependencies.
+
+For more advanced options, check [CMakeLists.txt](../CMakeLists.txt).
+
+For the Flatpak, see [flatpak](flatpak.md).
+
+## Windows server with CyberFinger
+
+Use an x64 Visual Studio developer shell with CMake, Ninja and vcpkg. Set
+`VCPKG_ROOT` to a bootstrapped vcpkg checkout. With the Windows-capable
+CyberFinger_SteamVR sources in a sibling checkout, run from WiVRn in PowerShell
+
+```powershell
+cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  -DWIVRN_BUILD_DASHBOARD=ON `
+  "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+  "-DWIVRN_CYBERFINGER_DIR=$((Resolve-Path ../CyberFinger_SteamVR).Path)"
+cmake --build build-win --target wivrn-server openxr_wivrn wivrn-dashboard
+```
+
+Start `build-win/server/wivrn-dashboard.exe` to launch the server. **Enable pairing**
+displays a PIN for a new headset. **Show console** displays the server log and retains
+errors after the session exits. Closing the dashboard stops the server it launched.
+For a portable Quest test bundle, place `quest-lan.json` beside the dashboard.
+Use **App on connect** to choose a startup game or select **Choose in headset**
+to connect without starting one. With a headset connected, select a row and
+click **Launch**, or double-click the row. In the VR overlay, open **Start**
+to launch from the same library.
+
+Use **Add app…** to save a name, executable path and optional launch arguments.
+Select an existing app and click **Edit…** to change its settings. Both launchers
+use the saved arguments on the next launch. Reopen **Start** in VR to see changes
+to the list. Entries are saved in `%LOCALAPPDATA%\WiVRn\apps`. The dashboard
+imports the previous **Browse…** entry, including its arguments. Both selectors
+use local Steam or registered artwork when available, or the executable icon.
+
+WiVRn discovers Unity and
+Unreal games with recognizable OpenXR installations in the local Steam libraries.
+It also reads SteamVR's VR game list and registered application manifests,
+including non-Steam shortcuts. It prefers a detected native OpenXR executable,
+honors the arguments and working directory of registered executables, and passes
+Steam VR launch URLs to Steam. When a Steam URL entry has custom arguments,
+WiVRn starts it through Steam with those arguments. OpenVR games require an OpenVR-to-OpenXR runtime
+to stream through WiVRn. A Steam-launched game uses Steam's runtime environment.
+Directly launched executables inherit this server's OpenXR runtime.
+The dashboard remembers the startup selection for the next connection.
+**Server configuration** uses the configured application,
+and **HelloXR (test)** is available if the sample is installed beside the dashboard.
+
+The **Video encoder** list shows the H.264, HEVC and AV1 encoders that produce a
+test frame on each AMD GPU. **Automatic** follows the connected headset's codec
+preference order among the available hardware encoders. A manual choice must
+also be supported by the headset. The dashboard remembers the choice for future
+sessions. **Server configuration** uses the JSON settings, and **CPU · H.264 (x264)**
+selects software encoding. The AMD backend uses 8-bit NV12 and stages frames
+through system memory before submitting them to the driver's AMF hardware encoder.
+Run `wivrn-server.exe --list-amf-encoders` to inspect the probe output.
+
+The server and its OpenXR runtime are in `build-win/server`. For a Quest on Wi-Fi,
+set `listen-address` in `%APPDATA%\wivrn\config.json` to the PC's LAN IP address.
+Start `build-win/server/wivrn-server.exe --pairing`, connect to that address in
+the matching WiVRn headset app and enter the PIN shown by the server. To launch
+an OpenXR application when the headset connects, append `-- app.exe` and its arguments.
+
+Enable hand tracking on the Quest. Put the Touch controllers down and start the
+Windows CyberFinger Bridge in **VR Mode (BLE→WiVRn)**. The bridge's Skeleton tab
+shows WiVRn's hands. Check each trigger and stick in the application, then pick up
+a Touch controller to check handover. Closing the bridge releases the CyberFinger
+inputs after the driver's timeout. SteamVR's CyberFinger driver uses the same
+local UDP ports, so close SteamVR for this test.
+
+The virtual headset in `agent` already sends hand joints and Touch controller
+inputs. Physical CyberFingers use the same WiVRn controller device, with optical
+tracking from the headset and buttons, stick and IMU reports from the bridge.
+
+With the default CyberFinger mapping, tap and release either black **ST/SE**
+button to send Touch X/A (Resonite's dash). Holding it for 800 ms invokes the
+configured long-press action. Left pink toggles the headset's WiVRn Settings
+while streaming. Right pink follows the bridge's mute or FluxAction setting.
+
+### Preview an application's scene depth
+
+The Windows OpenXR runtime accepts `XR_KHR_composition_layer_depth`. A renderer
+or mod can chain an `XrCompositionLayerDepthInfoKHR` to each projection view at
+`xrEndFrame`. Supply the matching depth swapchain subimage, normalized depth
+range, and clip distances in metres for each eye.
+
+To inspect the result with a 26.11 headset client, start the dashboard from
+PowerShell with the preview enabled in its environment.
+
+```powershell
+$env:WIVRN_PREVIEW_SCENE_DEPTH = '1'
+& .\build-win\server\wivrn-dashboard.exe
+```
+
+For frames containing one stereo projection layer with depth in both eyes, the
+server displays depth as grayscale in the video stream. Near surfaces appear
+bright and distant surfaces dark, with intensity `1 / (1 + distance_in_metres)`
+before video encoding. Other layer configurations display their regular color.
+To return to color, close the dashboard, remove the environment variable with
+`Remove-Item Env:WIVRN_PREVIEW_SCENE_DEPTH`, and relaunch it.
 
 ## Profiling / tracing build
 
@@ -52,7 +148,7 @@ See [profiling](profiling.md) for how to run the server with tracing and capture
 
 # Dashboard
 
-The WiVRn dashboard requires Qt6, and the WiVRn server.
+The WiVRn dashboard requires Qt6, Kirigami, and the WiVRn server.
 
 ## Compile
 

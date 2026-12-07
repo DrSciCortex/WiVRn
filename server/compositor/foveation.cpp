@@ -19,7 +19,6 @@
 
 #include "foveation.h"
 
-#include "driver/xrt_cast.h"
 #include "utils/wivrn_vk_bundle.h"
 #include "vk/specialization_constants.h"
 #include "wivrn_packets.h"
@@ -49,9 +48,9 @@ vk::raii::Sampler make_sampler(wivrn::vk_bundle & vk)
 	vk::raii::Sampler res(
 	        vk.device,
 	        vk::SamplerCreateInfo{
-	                .magFilter = vk::Filter::eLinear,
-	                .minFilter = vk::Filter::eLinear,
-	                .mipmapMode = vk::SamplerMipmapMode::eLinear,
+	                .magFilter = vk::Filter::eNearest,
+	                .minFilter = vk::Filter::eNearest,
+	                .mipmapMode = vk::SamplerMipmapMode::eNearest,
 	                .addressModeU = vk::SamplerAddressMode::eClampToBorder,
 	                .addressModeV = vk::SamplerAddressMode::eClampToBorder,
 	                .addressModeW = vk::SamplerAddressMode::eClampToBorder,
@@ -79,13 +78,13 @@ vk::raii::DescriptorSetLayout make_ds_layout(wivrn::vk_bundle & vk)
 	        vk::DescriptorSetLayoutBinding{
 	                .binding = 2,
 	                .descriptorType = vk::DescriptorType::eStorageImage,
-	                .descriptorCount = 1,
+	                .descriptorCount = 3,
 	                .stageFlags = vk::ShaderStageFlagBits::eCompute,
 	        },
 	        vk::DescriptorSetLayoutBinding{
 	                .binding = 3,
 	                .descriptorType = vk::DescriptorType::eStorageImage,
-	                .descriptorCount = 1,
+	                .descriptorCount = 3,
 	                .stageFlags = vk::ShaderStageFlagBits::eCompute,
 	        },
 	};
@@ -102,10 +101,14 @@ vk::raii::DescriptorSetLayout make_ds_layout(wivrn::vk_bundle & vk)
 
 vk::raii::PipelineLayout make_layout(wivrn::vk_bundle & vk, vk::DescriptorSetLayout ds_layout)
 {
+	vk::PushConstantRange depth_range{.stageFlags = vk::ShaderStageFlagBits::eCompute,
+	                                  .size = sizeof(std::array<wivrn::foveation::depth_preview_eye, 2>)};
 	vk::raii::PipelineLayout res(vk.device,
 	                             vk::PipelineLayoutCreateInfo{
 	                                     .setLayoutCount = 1,
 	                                     .pSetLayouts = &ds_layout,
+	                                     .pushConstantRangeCount = 1,
+	                                     .pPushConstantRanges = &depth_range,
 	                             });
 	vk.name(*res, "foveation pipeline layout");
 	return res;
@@ -156,7 +159,7 @@ vk::raii::DescriptorPool make_ds_pool(wivrn::vk_bundle & vk)
 	        },
 	        vk::DescriptorPoolSize{
 	                .type = vk::DescriptorType::eStorageImage,
-	                .descriptorCount = 2,
+	                .descriptorCount = 6,
 	        },
 	        vk::DescriptorPoolSize{
 	                .type = vk::DescriptorType::eStorageBuffer,
@@ -261,32 +264,6 @@ static std::tuple<float, float> solve_foveation(float λ, float c)
 	return {a, b(a)};
 }
 
-static bool is_zero_quat(xrt_quat q)
-{
-	return q.x == 0 and q.y == 0 and q.z == 0 and q.w == 0;
-}
-
-static xrt_vec2 yaw_pitch(xrt_quat q)
-{
-	if (is_zero_quat(q))
-		return xrt_vec2{};
-
-	float sine_theta = std::clamp(-2.0f * (q.y * q.z - q.w * q.x), -1.0f, 1.0f);
-
-	float pitch = std::asin(sine_theta);
-
-	if (std::abs(sine_theta) > 0.99999f)
-	{
-		float scale = std::copysign(2.0, sine_theta);
-		return {scale * std::atan2(-q.z, q.w), pitch};
-	}
-
-	return {
-	        std::atan2(2.0f * (q.x * q.z + q.w * q.y),
-	                   q.w * q.w - q.x * q.x - q.y * q.y + q.z * q.z),
-	        pitch};
-}
-
 static float angles_to_center(float e, float l, float r)
 {
 	e = tan(e);
@@ -297,17 +274,6 @@ static float angles_to_center(float e, float l, float r)
 	if (std::isnan(res))
 		return 0;
 	return res;
-}
-
-static float convergence_angle(float distance, float eye_x, float gaze_yaw)
-{
-	float target_x = distance * std::sin(gaze_yaw);
-	float target_z = distance * std::cos(gaze_yaw);
-
-	float dx = target_x - eye_x;
-	float dz = target_z;
-
-	return std::atan2(dx, dz);
 }
 
 static void fill_param_2d(
@@ -357,11 +323,6 @@ namespace wivrn
 
 void foveation::compute_params()
 {
-	auto e = yaw_pitch(gaze);
-
-	if (manual_foveation.enabled)
-		e.y = manual_foveation.pitch;
-
 	for (size_t i = 0; i < 2; ++i)
 	{
 		const auto & fov = last.fovs[i];
@@ -369,9 +330,7 @@ void foveation::compute_params()
 		size_t extent_w = std::abs(last.src[i].extent.w);
 		if (foveated_size.width < extent_w)
 		{
-			auto distance = manual_foveation.enabled ? manual_foveation.distance : convergence_distance;
-			auto angle_x = convergence_angle(distance, eye_x[i], -e.x);
-			auto center = angles_to_center(angle_x, fov.angle_left, fov.angle_right);
+			const float center = angles_to_center(last.foveation_angles[i].x, fov.angle_left, fov.angle_right);
 			fill_param_2d(center, foveated_size.width, extent_w, params[i].x);
 		}
 		else
@@ -380,13 +339,7 @@ void foveation::compute_params()
 		size_t extent_h = std::abs(last.src[i].extent.h);
 		if (foveated_size.height < extent_h)
 		{
-			auto angle_y = -e.y;
-			if (is_zero_quat(gaze) and not manual_foveation.enabled)
-			{
-				// Natural gaze is not straight forward, adjust the angle
-				angle_y += angle_offset;
-			}
-			auto center = angles_to_center(-angle_y, fov.angle_up, fov.angle_down);
+			const float center = angles_to_center(last.foveation_angles[i].y, fov.angle_up, fov.angle_down);
 			fill_param_2d(center, foveated_size.height, extent_h, params[i].y);
 		}
 		else
@@ -396,11 +349,6 @@ void foveation::compute_params()
 
 foveation::foveation(wivrn::vk_bundle & bundle, vk::Extent3D foveated_size) :
         foveated_size(foveated_size),
-        // normal sight line is between 10° and 15° below horizontal
-        // https://apps.dtic.mil/sti/tr/pdf/AD0758339.pdf pages 393-394
-        // testing shows 10° looks better
-        angle_offset(10 * M_PI / 180),
-        convergence_distance(1 /* meter*/),
         gpu_buffer(
                 bundle.device,
                 {
@@ -427,35 +375,10 @@ foveation::foveation(wivrn::vk_bundle & bundle, vk::Extent3D foveated_size) :
 	bundle.name(descriptor_set, "foveation descriptor set");
 }
 
-void foveation::update_tracking(const from_headset::tracking & tracking)
+void foveation::update_foveation(const from_headset::foveation & packet)
 {
 	std::lock_guard lock(mutex);
-
-	const uint8_t orientation_ok = from_headset::pose_flags::orientation_valid | from_headset::pose_flags::orientation_tracked;
-
-	if (tracking.view_flags & XR_VIEW_STATE_POSITION_VALID_BIT)
-	{
-		eye_x[0] = tracking.views[0].pose.position.x;
-		eye_x[1] = tracking.views[1].pose.position.x;
-	}
-
-	for (const auto & pose: tracking.device_poses)
-	{
-		if (pose.device != device_id::EYE_GAZE)
-			continue;
-
-		if ((pose.flags & orientation_ok) != orientation_ok)
-			return;
-
-		gaze = xrt_cast(pose.pose.orientation);
-		return;
-	}
-}
-
-void foveation::update_foveation_center_override(const from_headset::override_foveation_center & center)
-{
-	std::lock_guard lock(mutex);
-	manual_foveation = center;
+	foveation_angles = packet.angles;
 }
 
 static void fill_ubo(
@@ -495,10 +418,6 @@ static bool operator==(const T & a, const T & b)
 	static_assert(std::has_unique_object_representations_v<T>);
 	return std::memcmp(&a, &b, sizeof(T)) == 0;
 }
-static bool operator==(const xrt_quat & a, const xrt_quat & b)
-{
-	return a.x == b.x and a.y == b.y and a.z == b.z and a.w == b.w;
-}
 static bool operator==(const xrt_fov & a, const xrt_fov & b)
 {
 	return a.angle_left == b.angle_left and a.angle_right == b.angle_right and a.angle_up == b.angle_up and a.angle_down == b.angle_down;
@@ -516,21 +435,17 @@ void foveation::update_ubo(
 	    last.src[1] == src_rect[1] and
 	    last.fovs[0] == src_fov[0] and
 	    last.fovs[1] == src_fov[1] and
-	    (last.gaze == gaze or manual_foveation.enabled) and // Ignore the gaze if foveation center is overridden
-	    std::abs(last.eye_x[0] - eye_x[0]) < 0.0005 and
-	    std::abs(last.eye_x[1] - eye_x[1]) < 0.0005 and
-	    last.manual_foveation.enabled == manual_foveation.enabled and
-	    std::abs(last.manual_foveation.pitch - manual_foveation.pitch) < 0.0005 and
-	    std::abs(last.manual_foveation.distance - manual_foveation.distance) < 0.0005)
+	    last.foveation_angles[0].x == foveation_angles[0].x and
+	    last.foveation_angles[0].y == foveation_angles[0].y and
+	    last.foveation_angles[1].x == foveation_angles[1].x and
+	    last.foveation_angles[1].y == foveation_angles[1].y)
 		return;
 
 	last = {
-	        .gaze = gaze,
 	        .flip_y = flip_y,
 	        .src = {src_rect[0], src_rect[1]},
 	        .fovs = {src_fov[0], src_fov[1]},
-	        .eye_x = {eye_x[0], eye_x[1]},
-	        .manual_foveation = manual_foveation,
+	        .foveation_angles = foveation_angles,
 	};
 
 	compute_params();
@@ -585,16 +500,15 @@ void foveation::update_ubo(
 std::array<to_headset::foveation_parameter, 2> foveation::foveate(
         vk::raii::Device & device,
         vk::raii::CommandBuffer & cmd,
-        vk::ImageView y,
-        vk::ImageView cbcr,
+        std::array<vk::ImageView, 3> y,
+        std::array<vk::ImageView, 3> cbcr,
         bool flip_y,
         std::array<vk::ImageView, 2> src,
         std::array<xrt_rect, 2> src_rect,
         std::array<xrt_fov, 2> src_fov,
-        bool alpha)
+        bool alpha, const std::array<depth_preview_eye, 2> & depth)
 {
 	update_ubo(cmd, flip_y, src_rect, src_fov);
-	auto ubo = gpu_buffer.data<ubo_data>();
 
 	std::array src_image_info{
 	        vk::DescriptorImageInfo{
@@ -614,14 +528,12 @@ std::array<to_headset::foveation_parameter, 2> foveation::foveate(
 	        .range = vk::WholeSize,
 	};
 
-	vk::DescriptorImageInfo y_info{
-	        .imageView = y,
-	        .imageLayout = vk::ImageLayout::eGeneral,
-	};
-	vk::DescriptorImageInfo cbcr_info{
-	        .imageView = cbcr,
-	        .imageLayout = vk::ImageLayout::eGeneral,
-	};
+	std::array<vk::DescriptorImageInfo, 3> y_info{}, cbcr_info{};
+	for (size_t i = 0; i < y.size(); ++i)
+	{
+		y_info[i] = vk::DescriptorImageInfo{.imageView = y[i], .imageLayout = vk::ImageLayout::eGeneral};
+		cbcr_info[i] = vk::DescriptorImageInfo{.imageView = cbcr[i], .imageLayout = vk::ImageLayout::eGeneral};
+	}
 
 	std::array writes = {
 	        vk::WriteDescriptorSet{
@@ -641,22 +553,23 @@ std::array<to_headset::foveation_parameter, 2> foveation::foveate(
 	        vk::WriteDescriptorSet{
 	                .dstSet = descriptor_set,
 	                .dstBinding = 2,
-	                .descriptorCount = 1,
+	                .descriptorCount = y_info.size(),
 	                .descriptorType = vk::DescriptorType::eStorageImage,
-	                .pImageInfo = &y_info,
+	                .pImageInfo = y_info.data(),
 	        },
 	        vk::WriteDescriptorSet{
 	                .dstSet = descriptor_set,
 	                .dstBinding = 3,
-	                .descriptorCount = 1,
+	                .descriptorCount = cbcr_info.size(),
 	                .descriptorType = vk::DescriptorType::eStorageImage,
-	                .pImageInfo = &cbcr_info,
+	                .pImageInfo = cbcr_info.data(),
 	        },
 	};
 
 	device.updateDescriptorSets(writes, {});
 
 	cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *pipeline[alpha]);
+	cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(depth), depth.data());
 	cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *layout, 0, descriptor_set, {});
 	cmd.dispatch(divide_and_round_up(foveated_size.width, 8),
 	             divide_and_round_up(foveated_size.height, 8),

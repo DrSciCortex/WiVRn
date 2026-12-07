@@ -18,6 +18,7 @@
     { "name": "glslang", "features": [ "tools" ] },
     { "name": "spirv-tools", "features": [ "tools" ] },
     "x264",
-    { "name": "ffmpeg", "default-features": false, "features": [ "avcodec", "swscale", "swresample" ] }
+    "amd-amf",
+    { "name": "ffmpeg", "default-features": false, "features": [ "avcodec", "swscale", "swresample", "dav1d" ] }
   ]
 }

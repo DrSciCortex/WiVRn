@@ -1,6 +1,7 @@
 /*
  * WiVRn VR streaming
- * Copyright (C) 2026  AvatarAgentFramework contributors
+ * Copyright (C) 2023  Guillaume Meunier <guillaume.meunier@centraliens.net>
+ * Copyright (C) 2023  Patrick Nicolas <patricknicolas@laposte.net>
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -16,16 +17,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-// Windows build: application icons come from Linux desktop files (svg/png through librsvg), which do not exist
-// there. The headset application list simply shows no icons.
+#pragma once
 
-#include "load_icon.h"
+#include <optional>
+#include <string>
 
-namespace wivrn
-{
-const std::vector<icon> & load_icon(const std::filesystem::path &)
-{
-	static const std::vector<icon> no_icon;
-	return no_icon;
-}
-} // namespace wivrn
+std::optional<std::string> get_property(const char * property);

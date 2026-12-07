@@ -443,7 +443,7 @@ void video_encoder_nvenc::present_image(vk::Image y_cbcr, vk::SemaphoreSubmitInf
 	                        .bufferRowLength = extent.width,
 	                        .imageSubresource = {
 	                                .aspectMask = vk::ImageAspectFlagBits::ePlane0,
-	                                .baseArrayLayer = stream_idx,
+	                                .baseArrayLayer = 0,
 	                                .layerCount = 1,
 	                        },
 	                        .imageExtent = {
@@ -456,7 +456,7 @@ void video_encoder_nvenc::present_image(vk::Image y_cbcr, vk::SemaphoreSubmitInf
 	                        .bufferRowLength = uint32_t(extent.width / 2),
 	                        .imageSubresource = {
 	                                .aspectMask = vk::ImageAspectFlagBits::ePlane1,
-	                                .baseArrayLayer = stream_idx,
+	                                .baseArrayLayer = 0,
 	                                .layerCount = 1,
 	                        },
 	                        .imageExtent = {
@@ -563,7 +563,7 @@ std::optional<video_encoder::data> video_encoder_nvenc::encode(uint8_t slot, uin
 	        .pictureStruct = NV_ENC_PIC_STRUCT_FRAME,
 	};
 
-	auto frame_type = idr_handler.get_type(frame_index);
+	auto frame_type = idr_handler.get_type(frame_index, stream_idx);
 	switch (frame_type)
 	{
 		case default_idr_handler::frame_type::i:

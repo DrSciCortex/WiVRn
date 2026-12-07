@@ -76,7 +76,7 @@ public:
 		}
 	}
 
-	bool should_skip(uint64_t frame_id) override
+	bool should_skip(uint64_t frame_id, uint8_t) override
 	{
 		std::unique_lock lock(mutex);
 		bool pending = false; // has any data been sent?
@@ -475,7 +475,7 @@ void wivrn::video_encoder_vulkan::init(const vk::VideoCapabilitiesKHR & video_ca
 	        .subresourceRange = {.aspectMask = vk::ImageAspectFlagBits::eColor,
 	                             .baseMipLevel = 0,
 	                             .levelCount = 1,
-	                             .baseArrayLayer = stream_idx,
+	                             .baseArrayLayer = 0,
 	                             .layerCount = 1},
 	};
 
@@ -677,7 +677,7 @@ void wivrn::video_encoder_vulkan::present_image(vk::Image y_cbcr, vk::SemaphoreS
 			        .subresourceRange = {.aspectMask = vk::ImageAspectFlagBits::eColor,
 			                             .baseMipLevel = 0,
 			                             .levelCount = 1,
-			                             .baseArrayLayer = stream_idx,
+			                             .baseArrayLayer = 0,
 			                             .layerCount = 1},
 			});
 		}
@@ -709,7 +709,7 @@ void wivrn::video_encoder_vulkan::present_image(vk::Image y_cbcr, vk::SemaphoreS
 		                vk::ImageCopy{
 		                        .srcSubresource = {
 		                                .aspectMask = vk::ImageAspectFlagBits::ePlane0,
-		                                .baseArrayLayer = stream_idx,
+		                                .baseArrayLayer = 0,
 		                                .layerCount = 1,
 		                        },
 		                        .dstSubresource = {
@@ -726,7 +726,7 @@ void wivrn::video_encoder_vulkan::present_image(vk::Image y_cbcr, vk::SemaphoreS
 		                vk::ImageCopy{
 		                        .srcSubresource = {
 		                                .aspectMask = vk::ImageAspectFlagBits::ePlane1,
-		                                .baseArrayLayer = stream_idx,
+		                                .baseArrayLayer = 0,
 		                                .layerCount = 1,
 		                        },
 		                        .dstSubresource = {
@@ -782,7 +782,7 @@ void wivrn::video_encoder_vulkan::present_image(vk::Image y_cbcr, vk::SemaphoreS
 		        .subresourceRange = {.aspectMask = vk::ImageAspectFlagBits::eColor,
 		                             .baseMipLevel = 0,
 		                             .levelCount = 1,
-		                             .baseArrayLayer = stream_idx,
+		                             .baseArrayLayer = 0,
 		                             .layerCount = 1},
 		};
 		if (barrier.oldLayout != barrier.newLayout or barrier.srcQueueFamilyIndex != barrier.dstQueueFamilyIndex)
@@ -821,7 +821,7 @@ void wivrn::video_encoder_vulkan::present_image(vk::Image y_cbcr, vk::SemaphoreS
 	}
 
 	video_cmd_buf.beginVideoCodingKHR({
-	        .pNext = (session_initialized and rate_control) ? &rate_control.value() : nullptr,
+	        .pNext = begin_coding_next((session_initialized and rate_control) ? &rate_control.value() : nullptr),
 	        .videoSession = *video_session,
 	        .videoSessionParameters = *video_session_parameters,
 	        .referenceSlotCount = ref_slot ? 2u : 1u,

@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.28)
 project(WiVRn VERSION 0.0.0 LANGUAGES C CXX)
 
+# Workaround for boost CMake error
+function(source_group)
+endfunction()
+
 # Set default for FetchContent projects
 set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
@@ -8,6 +12,7 @@ set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 
 if(ANDROID)
@@ -63,6 +68,14 @@ option(WIVRN_OPTIMIZE_SHADERS "Run spirv-opt on compiled shaders" ON)
 option(WIVRN_DEBUG_SHADERS "Compile shaders with debug information" OFF)
 option(WIVRN_ADDRESS_SANITIZER "Use address sanitizer" OFF)
 
+# V4L2 decoder on by default on Linux AArch64
+set(_WIVRN_USE_V4L2_DEFAULT OFF)
+if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64" AND NOT ANDROID)
+    set(_WIVRN_USE_V4L2_DEFAULT ON)
+endif()
+option(WIVRN_USE_V4L2 "Enable V4L2 hardware video decoder" ${_WIVRN_USE_V4L2_DEFAULT})
+unset(_WIVRN_USE_V4L2_DEFAULT)
+
 if(WIVRN_OPTIMIZE_SHADERS AND WIVRN_DEBUG_SHADERS)
     message(FATAL_ERROR "WIVRN_OPTIMIZE_SHADERS and WIVRN_DEBUG_SHADERS are incompatible")
 endif()
@@ -74,8 +87,8 @@ option(WIVRN_USE_X264 "Enable x264 software encoder" ON)
 option(WIVRN_BUILD_AGENT "Build wivrn-agent, the headless virtual headset for AI agents" OFF)
 option(WIVRN_BUILD_AGENT_PYTHON "Build the Python module for wivrn-agent" OFF)
 
-if(WIN32 AND (WIVRN_USE_VAAPI OR WIVRN_BUILD_DASHBOARD OR WIVRN_BUILD_WIVRNCTL))
-    message(FATAL_ERROR "WIVRN_USE_VAAPI, WIVRN_BUILD_DASHBOARD and WIVRN_BUILD_WIVRNCTL are not available on Windows")
+if(WIN32 AND (WIVRN_USE_VAAPI OR WIVRN_BUILD_WIVRNCTL))
+    message(FATAL_ERROR "WIVRN_USE_VAAPI and WIVRN_BUILD_WIVRNCTL are not available on Windows")
 endif()
 
 option(WIVRN_USE_PERFETTO "Enable Perfetto tracing via the Perfetto SDK (server only)" OFF)
@@ -174,12 +187,8 @@ if (WIVRN_BUILD_SERVER)
         endif()
     endif()
 
-    if (WIVRN_USE_PIPEWIRE)
-        pkg_check_modules(libpipewire REQUIRED IMPORTED_TARGET libpipewire-0.3)
-    endif()
-
     if (NOT WIN32)
-        pkg_check_modules(AVAHI REQUIRED IMPORTED_TARGET avahi-client avahi-glib)
+    pkg_check_modules(AVAHI REQUIRED IMPORTED_TARGET avahi-client avahi-glib)
     endif()
     find_package(Eigen3 REQUIRED)
     find_package(nlohmann_json REQUIRED)
@@ -199,7 +208,7 @@ if ((WIVRN_BUILD_DASHBOARD OR WIVRN_BUILD_SERVER) AND NOT WIN32)
     find_package(PNG REQUIRED)
 endif()
 
-if (WIVRN_BUILD_DASHBOARD)
+if (WIVRN_BUILD_DASHBOARD AND NOT WIN32)
     find_package(Qt6 REQUIRED COMPONENTS Core Quick Test Gui QuickControls2 Widgets Network)
 
     if(Qt6_VERSION VERSION_GREATER_EQUAL 6.10.0)
@@ -207,6 +216,8 @@ if (WIVRN_BUILD_DASHBOARD)
         find_package(Qt6 REQUIRED COMPONENTS QmlPrivate)
     endif()
 
+    # Prevent KDE cmake module from overwriting defaults
+    set(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT FALSE)
     find_package(ECM 5.115 REQUIRED NO_MODULE)
     list(APPEND CMAKE_MODULE_PATH "${ECM_MODULE_PATH}")
 
@@ -217,8 +228,12 @@ if (WIVRN_BUILD_DASHBOARD)
     qcoro_enable_coroutines()
 endif()
 
-if (WIVRN_BUILD_CLIENT OR WIVRN_BUILD_DASHBOARD)
+if (WIVRN_BUILD_CLIENT OR (WIVRN_BUILD_DASHBOARD AND NOT WIN32))
     find_package(Gettext REQUIRED)
+endif()
+
+if (WIVRN_USE_PIPEWIRE AND (WIVRN_BUILD_SERVER OR (WIVRN_BUILD_CLIENT AND NOT ANDROID)))
+    pkg_check_modules(libpipewire REQUIRED IMPORTED_TARGET libpipewire-0.3)
 endif()
 
 if (WIVRN_BUILD_CLIENT)
@@ -235,11 +250,13 @@ if (WIVRN_BUILD_CLIENT)
 endif()
 
 if (WIVRN_BUILD_CLIENT AND NOT ANDROID)
-    pkg_check_modules(LIBAV_CLIENT REQUIRED IMPORTED_TARGET libavcodec libavutil libswscale)
+    if(NOT WIVRN_USE_V4L2)
+        pkg_check_modules(LIBAV_CLIENT REQUIRED IMPORTED_TARGET libavcodec libavutil libswscale)
+    endif()
     find_package(Fontconfig REQUIRED)
 
     if (WIVRN_USE_SYSTEM_OPENXR)
-        find_package(OpenXR 1.1.58 REQUIRED)
+        find_package(OpenXR 1.1.59 REQUIRED)
     endif()
 
     if (WIVRN_USE_SYSTEM_LIBKTX)
@@ -277,8 +294,8 @@ FetchContent_Declare(fastgltf      EXCLUDE_FROM_ALL SYSTEM URL https://github.co
                                    URL_HASH SHA256=0bb564e127b14c22f062db50f89381dd2e0a20dbaf4987ca138a4ae8728712f9)
 FetchContent_Declare(glm           EXCLUDE_FROM_ALL SYSTEM URL https://github.com/g-truc/glm/releases/download/1.0.2/glm-1.0.2.zip
                                    URL_HASH SHA256=77fff075c5ab0caf076fade41558c5458d9a242aba2b2076bb72008bdb51a35e)
-FetchContent_Declare(openxr_loader EXCLUDE_FROM_ALL SYSTEM URL https://github.com/KhronosGroup/OpenXR-SDK/archive/refs/tags/release-1.1.58.tar.gz
-                                   URL_HASH SHA256=815b933219c398314366c289221526428418d799205a73a9640c97ca4242602b)
+FetchContent_Declare(openxr_loader EXCLUDE_FROM_ALL SYSTEM URL https://github.com/KhronosGroup/OpenXR-SDK/archive/refs/tags/release-1.1.59.tar.gz
+                                   URL_HASH SHA256=d45d12d71cbe381a6fc510ec95ec84a88fe30724674e63bb038dfc9a481d8885)
 FetchContent_Declare(spdlog        EXCLUDE_FROM_ALL SYSTEM URL https://github.com/gabime/spdlog/archive/refs/tags/v1.16.0.tar.gz
                                    URL_HASH SHA256=8741753e488a78dd0d0024c980e1fb5b5c85888447e309d9cb9d949bdb52aa3e)
 FetchContent_Declare(stb           EXCLUDE_FROM_ALL SYSTEM URL https://github.com/nothings/stb/archive/013ac3beddff3dbffafd5177e7972067cd2b5083.zip
@@ -340,6 +357,7 @@ add_custom_target(wivrn-version ALL
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
         BYPRODUCTS ${CMAKE_BINARY_DIR}/version.cpp ${CMAKE_BINARY_DIR}/u_git_tag.cpp
         SOURCES common/version.cpp.in server/u_git_tag.cpp.in
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
 
 add_subdirectory(external)
@@ -371,7 +389,9 @@ if (WIVRN_BUILD_SERVER OR WIVRN_BUILD_SERVER_LIBRARY)
     endif()
 endif()
 
-if (WIVRN_BUILD_DASHBOARD)
+if (WIVRN_BUILD_DASHBOARD AND WIN32)
+    add_subdirectory(dashboard/windows)
+elseif (WIVRN_BUILD_DASHBOARD)
     add_subdirectory(dashboard)
     set_target_properties(wivrn-dashboard PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/server)
 endif()
@@ -379,7 +399,9 @@ endif()
 add_subdirectory(tools)
 
 foreach(TARGET_NAME wivrn wivrn-server wivrn-dashboard wivrn-common wivrn-common-base wivrn-common-server wivrn-dissector wivrnctl wivrn-agent wivrn_agent_py)
-    if(TARGET ${TARGET_NAME} AND MSVC)
+    if(WIN32 AND TARGET_NAME STREQUAL "wivrn-dashboard")
+        continue()
+    elseif(TARGET ${TARGET_NAME} AND MSVC)
         target_compile_options(${TARGET_NAME} PRIVATE
             /W3 /Zc:preprocessor /fp:fast
             /wd4244 /wd4267 /wd4305 /wd4996 # narrowing conversions, deprecated CRT names
@@ -391,11 +413,11 @@ foreach(TARGET_NAME wivrn wivrn-server wivrn-dashboard wivrn-common wivrn-common
         target_compile_options(${TARGET_NAME} PRIVATE
             -fdiagnostics-color -Wall -Wextra -pedantic
             -ffast-math
+            -fno-finite-math-only
             -Wundef
             -Wno-missing-field-initializers
             -Wno-unused-parameter
             -Wno-comment
-            -Wno-unused-variable
             -Wno-sign-compare
             $<$<COMPILE_LANG_AND_ID:CXX,GNU>:-Wno-volatile -Wno-array-bounds>
             $<$<COMPILE_LANG_AND_ID:CXX,Clang>:-Wno-deprecated-volatile -Wno-unneeded-internal-declaration -Wno-c99-extensions -Wno-unused-private-field>

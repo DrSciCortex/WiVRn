@@ -29,7 +29,7 @@ class dummy_idr_handler : public wivrn::idr_handler
 public:
 	void on_feedback(const wivrn::from_headset::feedback &) override {};
 	void reset() override {};
-	bool should_skip(uint64_t frame_id) override
+	bool should_skip(uint64_t frame_id, uint8_t stream_idx) override
 	{
 		return false;
 	};
@@ -46,21 +46,21 @@ vk::raii::CommandPool make_cmd_pool(wivrn::vk_bundle & vk, uint8_t stream_idx)
 }
 } // namespace
 
-wivrn::video_encoder_raw::video_encoder_raw(
+wivrn::video_encoder_readback::video_encoder_readback(
         wivrn::vk_bundle & vk,
         const encoder_settings & settings,
-        uint8_t stream_idx) :
+        uint8_t stream_idx, std::unique_ptr<idr_handler> handler) :
         video_encoder(vk,
                       stream_idx,
                       vk.transfer_queue ? vk.transfer_queue.family_index : vk.queue.family_index,
                       settings,
-                      std::make_unique<dummy_idr_handler>(),
+                      std::move(handler),
                       true),
         vk{vk},
         cmd_pool{make_cmd_pool(vk, stream_idx)}
 {
 	if (settings.bit_depth != 8)
-		throw std::runtime_error("Raw encoding is only supported for 8 bit");
+		throw std::runtime_error("NV12 readback requires 8-bit video");
 
 	vk::DeviceSize buffer_size = extent.width * extent.height;
 	if (stream_idx < 2)
@@ -89,7 +89,7 @@ wivrn::video_encoder_raw::video_encoder_raw(
 	}
 }
 
-void wivrn::video_encoder_raw::present_image(vk::Image y_cbcr, vk::SemaphoreSubmitInfo compositor_sem, uint8_t slot, uint64_t)
+void wivrn::video_encoder_readback::present_image(vk::Image y_cbcr, vk::SemaphoreSubmitInfo compositor_sem, uint8_t slot, uint64_t)
 {
 	if (vk.device.waitForFences(*in[slot].fence, true, 1'000'000'000) == vk::Result::eTimeout)
 	{
@@ -111,7 +111,7 @@ void wivrn::video_encoder_raw::present_image(vk::Image y_cbcr, vk::SemaphoreSubm
 		        .subresourceRange = {.aspectMask = vk::ImageAspectFlagBits::eColor,
 		                             .baseMipLevel = 0,
 		                             .levelCount = 1,
-		                             .baseArrayLayer = stream_idx,
+		                             .baseArrayLayer = 0,
 		                             .layerCount = 1},
 		};
 		cmd.pipelineBarrier2({
@@ -124,7 +124,7 @@ void wivrn::video_encoder_raw::present_image(vk::Image y_cbcr, vk::SemaphoreSubm
 	        vk::BufferImageCopy{
 	                .imageSubresource = {
 	                        .aspectMask = vk::ImageAspectFlagBits::ePlane0,
-	                        .baseArrayLayer = stream_idx,
+	                        .baseArrayLayer = 0,
 	                        .layerCount = 1,
 	                },
 	                .imageExtent = {
@@ -137,7 +137,7 @@ void wivrn::video_encoder_raw::present_image(vk::Image y_cbcr, vk::SemaphoreSubm
 	                .bufferOffset = extent.width * extent.height,
 	                .imageSubresource = {
 	                        .aspectMask = vk::ImageAspectFlagBits::ePlane1,
-	                        .baseArrayLayer = stream_idx,
+	                        .baseArrayLayer = 0,
 	                        .layerCount = 1,
 	                },
 	                .imageExtent = {
@@ -173,7 +173,7 @@ void wivrn::video_encoder_raw::present_image(vk::Image y_cbcr, vk::SemaphoreSubm
 	                       *in[slot].fence);
 }
 
-std::optional<wivrn::video_encoder::data> wivrn::video_encoder_raw::encode(uint8_t slot, uint64_t frame_id)
+std::span<uint8_t> wivrn::video_encoder_readback::read_frame(uint8_t slot)
 {
 	if (vk.device.waitForFences(*in[slot].fence, true, 1'000'000'000) == vk::Result::eTimeout)
 	{
@@ -181,8 +181,20 @@ std::optional<wivrn::video_encoder::data> wivrn::video_encoder_raw::encode(uint8
 		return {};
 	}
 
-	return wivrn::video_encoder::data{
-	        .encoder = this,
-	        .span = std::span<uint8_t>((uint8_t *)in[slot].buffer.map(), in[slot].buffer.info().size),
-	};
+	auto & buffer = in[slot].buffer;
+	auto pixels = buffer.data<uint8_t>();
+	vmaInvalidateAllocation(vk_allocator::instance(), buffer, 0, VK_WHOLE_SIZE);
+	size_t luma_size = size_t(extent.width) * extent.height;
+	return {pixels, stream_idx < 2 ? luma_size + luma_size / 2 : luma_size};
+}
+
+wivrn::video_encoder_raw::video_encoder_raw(vk_bundle & vk, const encoder_settings & settings, uint8_t stream_idx) :
+        video_encoder_readback(vk, settings, stream_idx, std::make_unique<dummy_idr_handler>()) {}
+
+std::optional<wivrn::video_encoder::data> wivrn::video_encoder_raw::encode(uint8_t slot, uint64_t)
+{
+	auto pixels = read_frame(slot);
+	if (pixels.empty())
+		return {};
+	return data{.encoder = this, .span = pixels};
 }
